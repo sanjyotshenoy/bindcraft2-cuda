@@ -21,6 +21,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install numpy pytest
+          python -m pip install --no-deps -e third_party/BindCraft2
 
       - name: Run CPU unit tests, syntax checks, and docs validation
         run: |

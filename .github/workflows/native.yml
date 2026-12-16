@@ -76,10 +76,12 @@ jobs:
           curl -fsSL "https://developer.download.nvidia.com/compute/cuda/repos/rhel8/${{ matrix.repo }}/cuda-rhel8.repo" \
             -o /etc/yum.repos.d/cuda-rhel8.repo
           dnf -q install -y \
-            "cuda-nvcc-${v}" \
-            "cuda-cudart-devel-${v}" \
-            "cuda-driver-devel-${v}" \
+            "cuda-minimal-build-${v}" \
+            "cuda-nvtx-${v}" \
+            "cuda-cccl-${v}" \
             "libcublas-devel-${v}"
+          test -f "/usr/local/cuda-${{ matrix.cuda }}/include/nvtx3/nvToolsExt.h" || \
+            find "/usr/local/cuda-${{ matrix.cuda }}" -name "nvToolsExt.h" | grep -q .
           /opt/python/cp312-cp312/bin/python -m pip install -q --no-cache-dir \
             "cmake>=3.24" "nanobind>=2.0" "jax>=0.11,<0.12" "jaxlib>=0.11,<0.12"
 
@@ -94,7 +96,11 @@ jobs:
           export BC2_ENABLE_UNIFIED_MEM_ADVISE="${{ matrix.unified_mem }}"
           export BC2_BUILD_JOBS="$(nproc)"
 
-          bash scripts/build_ext.sh --from-source --archs "${BC2_CUDA_ARCHS}" --with-cf-af2
+          bash scripts/build_ext.sh --from-source --archs "${BC2_CUDA_ARCHS}" --with-cf-af2 || {
+            echo "=== /tmp/localfold-cuda-build.log (if present) ==="
+            cat /tmp/localfold-cuda-build.log 2>/dev/null || true
+            exit 1
+          }
 
           core_src="bc2_cuda/_core.cpython-312-${{ matrix.arch }}-linux-gnu.so"
           cf_src="third_party/colabfold-cuda/cf-af2"

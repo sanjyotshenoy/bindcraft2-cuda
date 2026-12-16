@@ -1528,9 +1528,12 @@
           </div>
         </div>
         <p class="chart-note">
-          Auto 4-tier VRAM ladder (<code>BC2_AUTO_LOW_VRAM=1</code>) keeps default speed on large GPUs (dynamic
-          <code>keepBytes</code> up to 64 GiB on &ge;64 GB cards) and engages remat / strided checkpointing /
-          <code>bf16Carry</code> only when needed.
+          Auto 4-tier VRAM ladder (<code>BC2_AUTO_LOW_VRAM=1</code>) scales dynamic <code>keepBytes</code> up to 64 GiB
+          on &ge;64 GB GPUs &mdash; cutting <code>IL-2R (457 aa, dropout=True)</code> warm step time by
+          <strong>+10.1%</strong> on H200 (<code>1,689.8 &rarr; 1,534.9 ms</code>, <code>21/48</code> blocks kept,
+          <code>|&Delta;Loss|=0</code>, <code>cos=0.99994</code>; <code>1,231.2 ms</code> at <code>dropout=False</code>)
+          and <strong>+8.3%</strong> on RTX PRO 6000 (<code>2,013.1 &rarr; 1,858.6 ms</code>, <code>18/48</code> kept,
+          <code>cos=0.99992</code>) &mdash; while engaging remat / strided checkpointing automatically under VRAM pressure.
         </p>
       </div>
 
@@ -1860,12 +1863,12 @@
             <td>FP32+det <strong><code>cos = 1.00000000</code></strong>, <code>|&Delta;loss| = 0.00e+00</code>, <code>max|&Delta;Atom37| = 0.00e+00 &Aring;</code></td>
             <td><span class="badge-pass">PASS</span></td>
           </tr>
-          <tr>
+          <tr class="hl">
             <td class="strong"><code>test_keep_and_blackwell_cueq.py</code></td>
-            <td class="num">3</td>
-            <td>Dynamic VRAM-scaled <code>keepBytes</code> + Blackwell <code>sm_120</code> <code>cuEq 0.14</code> ABI</td>
-            <td>Scales <code>keepBytes</code> to card VRAM; probes strided <code>sm_120</code> bwd CUBIN</td>
-            <td><span class="badge-live">SHIPPED</span></td>
+            <td class="num">1</td>
+            <td>Dynamic VRAM-scaled <code>keepBytes</code> + Blackwell <code>sm_120</code> <code>cuEq 0.14</code> ABI &amp; auto-routing</td>
+            <td>H200 <strong>+10.1%</strong> (<code>1,534.9 ms</code>, <code>21/48</code> kept, <code>cos=0.99994</code>); RTX PRO 6000 <strong>+8.3%</strong> (<code>1,858.6 ms</code>, <code>18/48</code> kept, <code>sm120=True</code>, <code>cos=0.99992</code>); pure CUDA beats <code>cuEq 0.14</code> on H200 (<code>+9.6&ndash;12.0%</code>) &amp; RTX6K (<code>+0.8%</code>)</td>
+            <td><span class="badge-pass">VERIFIED</span></td>
           </tr>
         </tbody>
       </table>
@@ -1950,8 +1953,8 @@ bash scripts/build_spark.sh</code></pre>
           </tr>
           <tr>
             <td class="strong"><code>BC2_USE_CUEQ</code></td>
-            <td><code>1</code></td>
-            <td>Optional <code>dlopen</code> of <code>libcue_ops.so</code> across <code>[BC2_CUEQ_MIN_L=384, BC2_CUEQ_MAX_L=1024]</code>; auto-falls back to pure C++/CUDA fused kernels.</td>
+            <td><code>auto</code></td>
+            <td>Auto-enables <code>dlopen</code> <code>libcue_ops.so</code> on Ampere/Ada (<code>sm_8x</code>) for <code>L &isin; [384, 1024]</code>; defaults to faster pure C++/CUDA <code>grad::flash</code> on Hopper (<code>sm_90</code>) &amp; Blackwell (<code>sm_120</code>/<code>sm_121</code>); set <code>1</code>/<code>0</code> to override.</td>
           </tr>
           <tr>
             <td class="strong"><code>BC2_CF_AF2_REFOLD</code> / <code>PRECISION</code></td>

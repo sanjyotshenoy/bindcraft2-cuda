@@ -79,11 +79,13 @@ jobs:
             "cuda-minimal-build-${v}" \
             "cuda-driver-devel-${v}" \
             "cuda-nvtx-${v}" \
+            "cuda-cupti-${v}" \
             "cuda-cccl-${v}" \
             "libcublas-devel-${v}"
           test -f "/usr/local/cuda-${{ matrix.cuda }}/include/nvtx3/nvToolsExt.h" || \
             find "/usr/local/cuda-${{ matrix.cuda }}" -name "nvToolsExt.h" | grep -q .
           find "/usr/local/cuda-${{ matrix.cuda }}" -name "libcuda.so" | grep -q .
+          find "/usr/local/cuda-${{ matrix.cuda }}" -name "cupti.h" | grep -q .
           /opt/python/cp312-cp312/bin/python -m pip install -q --no-cache-dir \
             "cmake>=3.24" "nanobind>=2.0" "jax>=0.11,<0.12" "jaxlib>=0.11,<0.12"
 

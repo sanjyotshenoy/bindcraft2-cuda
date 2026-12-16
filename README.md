@@ -110,9 +110,8 @@ Two findings are specific to `sm_121`:
 
 | Requirement | Notes |
 |---|---|
-| NVIDIA driver + CUDA toolkit | CUDA 12.9+ or CUDA 13 `nvcc` on `PATH`. The toolkit's major/minor version should not exceed the driver's — see [Troubleshooting](#troubleshooting). |
-| CMake >= 3.24, a C++17 compiler, `git` | `scripts/build_ext.sh` checks all three and names what is missing. |
-| Python 3.12+ | A `venv`, `conda` environment, or `uv`-managed interpreter; development headers (`Python.h`) are needed to build the extension. |
+| NVIDIA driver | Required. A local CUDA 12.9+ / 13.0 toolkit (`nvcc` + CMake >= 3.24 + C++17 compiler) is **optional** when prebuilt `manylinux_2_28` binaries are available on GitHub Releases (`scripts/build_ext.sh` fetches and SHA-256-verifies them automatically, falling back to source build if needed). |
+| Python 3.12 | Prebuilt `_core` binaries target CPython 3.12 (`x86_64` and `aarch64`, CUDA 12 & 13). Building from source requires `Python.h` development headers. |
 | Disk | ~5.3 GB for the AlphaFold 2 archive plus its extracted checkpoints, and a few GB for the CUDA build. |
 
 On DGX Spark, skip to [NVIDIA DGX Spark](#nvidia-dgx-spark-aarch64-gb10-cuda-130-sm_121), which performs steps 2–4
@@ -143,14 +142,15 @@ export BINDCRAFT_WEIGHTS="$PWD/weights"
 bindcraft fetch-weights
 ```
 
-### 4. Build Native CUDA Extension & `cf-af2` Refolding Binary
+### 4. Install Prebuilt (or Build) Native CUDA Extension & `cf-af2` Refolding Binary
 
 ```bash
-# Default multi-arch build (sm_80;89;90;120) plus the resident cf-af2 refolding binary
+# Fetches SHA-256-verified prebuilt manylinux_2_28 binaries matching this checkout's
+# source hash (no CUDA toolkit needed), or falls back to local nvcc compilation:
 bash scripts/build_ext.sh --with-cf-af2
 
-# Single-arch fast build, e.g. H100/H200 only
-bash scripts/build_ext.sh --archs 90
+# Force a local source build (e.g. single-arch fast build for H100/H200 only)
+bash scripts/build_ext.sh --from-source --archs 90 --with-cf-af2
 
 # Verify installation
 bc2-cuda selfcheck
@@ -279,7 +279,7 @@ summary = run_batched_campaign(
 
 ```bash
 # CPU-only unit tests (no GPU, no weights required)
-pytest -v tests/test_weight_mapping.py tests/test_benchmark_metadata.py
+pytest -v tests/test_weight_mapping.py tests/test_benchmark_metadata.py tests/test_prebuilt_fetch.py
 
 # Full parity & regression suite
 pytest -v -rs tests

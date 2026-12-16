@@ -1,0 +1,173 @@
+# Prebuilt manylinux_2_28 native binaries for bindcraft2-cuda:
+#   - _core-cp312-cuda{12,13}-{x86_64,aarch64}.so  (static libcudart, symbols hidden)
+#   - cf-af2-cuda{12,13}-{x86_64,aarch64}          (resident refolding server)
+#
+# Published to GitHub Release `native-<hash>` (scripts/source_hash.py) on main or
+# manual dispatch, where `scripts/build_ext.sh` fetches and SHA-256-verifies them
+# so users can install bc2-cuda without a local CUDA toolkit.
+name: Native Prebuilt Binaries
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "csrc/**"
+      - "third_party/colabfold-cuda"
+      - "scripts/build_ext.sh"
+      - "scripts/source_hash.py"
+      - ".github/workflows/native.yml"
+  pull_request:
+    paths:
+      - "csrc/**"
+      - "third_party/colabfold-cuda"
+      - "scripts/build_ext.sh"
+      - "scripts/source_hash.py"
+      - ".github/workflows/native.yml"
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.arch }} / CUDA ${{ matrix.cuda }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            repo: x86_64
+            cuda: "12.9"
+            cuda_archs: "80;89;90;120"
+            unified_mem: "OFF"
+          - arch: x86_64
+            runner: ubuntu-latest
+            repo: x86_64
+            cuda: "13.0"
+            cuda_archs: "80;89;90;120;121"
+            unified_mem: "OFF"
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            repo: sbsa
+            cuda: "12.9"
+            cuda_archs: "80;89;90;120"
+            unified_mem: "OFF"
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            repo: sbsa
+            cuda: "13.0"
+            cuda_archs: "80;89;90;120;121"
+            unified_mem: "ON"
+    runs-on: ${{ matrix.runner }}
+    container: quay.io/pypa/manylinux_2_28_${{ matrix.arch }}
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install CUDA ${{ matrix.cuda }} toolkit and Python build headers
+        run: |
+          set -euo pipefail
+          v="${{ matrix.cuda }}"
+          v="${v/./-}"
+          curl -fsSL "https://developer.download.nvidia.com/compute/cuda/repos/rhel8/${{ matrix.repo }}/cuda-rhel8.repo" \
+            -o /etc/yum.repos.d/cuda-rhel8.repo
+          dnf -q install -y \
+            "cuda-nvcc-${v}" \
+            "cuda-cudart-devel-${v}" \
+            "cuda-driver-devel-${v}" \
+            "libcublas-devel-${v}"
+          /opt/python/cp312-cp312/bin/python -m pip install -q --no-cache-dir \
+            "cmake>=3.24" "nanobind>=2.0" "jax>=0.11,<0.12" "jaxlib>=0.11,<0.12"
+
+      - name: Build _core and cf-af2
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/usr/local/cuda-${{ matrix.cuda }}/bin:/opt/python/cp312-cp312/bin:${PATH}"
+          export PYTHON_BIN="/opt/python/cp312-cp312/bin/python"
+          export CMAKE_BIN="/opt/python/cp312-cp312/bin/cmake"
+          export BC2_CUDA_ARCHS="${{ matrix.cuda_archs }}"
+          export BC2_ENABLE_UNIFIED_MEM_ADVISE="${{ matrix.unified_mem }}"
+          export BC2_BUILD_JOBS="$(nproc)"
+
+          bash scripts/build_ext.sh --from-source --archs "${BC2_CUDA_ARCHS}" --with-cf-af2
+
+          core_src="bc2_cuda/_core.cpython-312-${{ matrix.arch }}-linux-gnu.so"
+          cf_src="third_party/colabfold-cuda/cf-af2"
+          test -f "${core_src}"
+          test -x "${cf_src}"
+
+          major="cuda${{ matrix.cuda }}"
+          major="${major%%.*}"
+          core_out="_core-cp312-${major}-${{ matrix.arch }}.so"
+          cf_out="cf-af2-${major}-${{ matrix.arch }}"
+
+          mkdir -p out
+          cp "${core_src}" "out/${core_out}"
+          cp "${cf_src}" "out/${cf_out}"
+          strip --strip-unneeded "out/${core_out}"
+          strip "out/${cf_out}"
+
+          echo "=== Verifying dynamic linkage & manylinux_2_28 glibc ceiling ==="
+          readelf -d "out/${core_out}" | grep NEEDED || true
+          if readelf -d "out/${core_out}" | grep -q "libcudart\.so"; then
+            echo "ERROR: ${core_out} unexpectedly links libcudart dynamically!" >&2
+            exit 1
+          fi
+          for bin in "out/${core_out}" "out/${cf_out}"; do
+            glibc="$(objdump -T "${bin}" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1 || true)"
+            echo "${bin}: max GLIBC=${glibc:-none}"
+            if [[ -n "${glibc}" && "$(printf '%s\n2.28\n' "${glibc}" | sort -V | tail -1)" != "2.28" ]]; then
+              echo "ERROR: ${bin} requires GLIBC_${glibc} (> 2.28)" >&2
+              exit 1
+            fi
+          done
+
+          (cd out && sha256sum "${core_out}" > "${core_out}.sha256" && sha256sum "${cf_out}" > "${cf_out}.sha256")
+          ls -lh out/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.cuda }}-${{ matrix.arch }}
+          path: out/*
+
+  release:
+    name: Publish native-<hash> release
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Download all native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: out
+          merge-multiple: true
+
+      - name: Create or update native-<hash> release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          hash="$(python3 scripts/source_hash.py)"
+          tag="native-${hash}"
+          ls -lh out/
+          gh release view "${tag}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1 || \
+            gh release create "${tag}" -R "${GITHUB_REPOSITORY}" \
+              --prerelease \
+              --target "${GITHUB_SHA}" \
+              --title "Native binaries ${hash}" \
+              --notes "Prebuilt manylinux_2_28 \`_core\` and \`cf-af2\` binaries for source hash \`${hash}\` (CUDA 12.9 & 13.0, x86_64 & aarch64). Fetched automatically by \`scripts/build_ext.sh\`."
+          gh release upload "${tag}" out/* -R "${GITHUB_REPOSITORY}" --clobber

@@ -1,0 +1,55 @@
+name: CPU Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cpu-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lightweight CPU test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+
+      - name: Run CPU unit tests, syntax checks, and docs validation
+        run: |
+          python -m pytest -v \
+            tests/test_weight_mapping.py \
+            tests/test_benchmark_metadata.py \
+            tests/test_prebuilt_fetch.py
+          python - <<'PY'
+          import html.parser, py_compile, re
+          from pathlib import Path
+
+          for folder in ("bc2_cuda", "benchmarks", "tests", "scripts"):
+              for f in sorted(Path(folder).glob("*.py")):
+                  py_compile.compile(str(f), doraise=True)
+
+          text = Path("docs/index.html").read_text(encoding="utf-8")
+          void_tags = {"meta","link","br","hr","img","input","source","area","base","col","embed","param","track","wbr"}
+          stack = []
+          class P(html.parser.HTMLParser):
+              def handle_starttag(self, tag, attrs):
+                  if tag not in void_tags:
+                      stack.append((tag, self.getpos()))
+              def handle_endtag(self, tag):
+                  assert stack and stack[-1][0] == tag, f"Mismatch </{tag}> at {self.getpos()}"
+                  stack.pop()
+          P().feed(text)
+          assert not stack, f"Unclosed tags: {stack}"
+          ids = set(re.findall(r'\bid="([^"]+)"', text))
+          missing = [a for a in re.findall(r'href="#([^"]+)"', text) if a not in ids]
+          assert not missing, f"Broken internal anchors: {missing}"
+          print("CPU checks + HTML validation passed.")
+          PY

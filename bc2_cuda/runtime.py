@@ -8,6 +8,30 @@ if TYPE_CHECKING:
     from bindcraft.protein import Protein, ProteinStates
 
 
+def _preload_wheel_cublas() -> None:
+    """Preload pip-bundled libcublas/libcublasLt so prebuilt _core works without a system CUDA toolkit."""
+    try:
+        import ctypes
+        import glob
+        import sys
+        from pathlib import Path
+
+        lib_dirs = sorted(
+            glob.glob(os.path.join(sys.prefix, "lib", "python*", "site-packages", "nvidia", "*", "lib"))
+        )
+        for lib_name in ("libcublasLt.so.13", "libcublas.so.13", "libcublasLt.so.12", "libcublas.so.12"):
+            for d in lib_dirs:
+                cand = Path(d) / lib_name
+                if cand.is_file():
+                    try:
+                        ctypes.CDLL(str(cand), mode=ctypes.RTLD_GLOBAL)
+                    except OSError:
+                        pass
+                    break
+    except Exception:
+        pass
+
+
 def _preload_cueq_cuda_deps(lib_path: str) -> None:
     """Preload wheel-bundled CUDA libs (e.g., cu13 libcublas/libnvrtc) when absent from system paths."""
     try:
@@ -103,6 +127,7 @@ def configure_cuda_runtime() -> dict[str, str]:
             os.environ["BINDCRAFT_WORKERS_PER_GPU"] = "1"
             applied["BINDCRAFT_WORKERS_PER_GPU"] = "1"
 
+    _preload_wheel_cublas()
     cueq_path = ensure_cueq_env()
     if cueq_path is not None:
         applied["BC2_CUEQ_LIB_PATH"] = cueq_path

@@ -20,6 +20,7 @@ profiles/
 *.cubin
 *.ptx
 *.fatbin
+*.srchash
 
 # Model weights, fixtures, outputs & logs (never commit)
 weights/

@@ -1,5 +1,7 @@
 # `bindcraft2-cuda` (`bc2-cuda`)
 
+**[Interactive Benchmark & Technical Report Page](https://sanjyotshenoy.github.io/bindcraft2-cuda/)** · **[CUDA Engine Fork (`feat/af2-multimer-grad`)](https://github.com/sanjyotshenoy/colabfold-cuda/tree/feat/af2-multimer-grad)**
+
 Native C++/CUDA AlphaFold 2 acceleration for [BindCraft2](https://github.com/PacesaLab/BindCraft2) built on [`colabfold-cuda`](https://github.com/sokrypton/colabfold-cuda) via `nanobind` and zero-copy XLA FFI on JAX's CUDA stream.
 
 `bc2-cuda` is a **drop-in, mathematically lossless** accelerator for BindCraft2 binder hallucination, ProteinMPNN sequence redesign, and multimer/monomer refolding across NVIDIA Ampere (`sm_80`), Ada (`sm_89`), Hopper (`sm_90`), Blackwell (`sm_120`), and Grace-Blackwell DGX Spark (`aarch64` / `sm_121`).
@@ -34,10 +36,10 @@ Native C++/CUDA AlphaFold 2 acceleration for [BindCraft2](https://github.com/Pac
 
 | Complex Length (`L`) | Upstream Step | `bc2-cuda` Default Step | Speedup | Compile Speedup | Upstream NVML VRAM | `bc2-cuda` Remat NVML VRAM |
 |---:|---:|---:|---:|---:|---:|---:|
-| `179 aa` (Small) | 0.587 s | **0.425 s** | **1.38×** | 8.5× | 4.8 GiB | **3.6 GiB** |
+| `179 aa` (Small) | 0.587 s | **0.425 s** | **1.38×** | 6.8× | 4.5 GiB | **2.3 GiB** (`-50%`) |
 | `457 aa` (IL-2R) | 5.109 s | **2.634 s** | **1.94×** | 6.9× | 33.5 GiB | **7.1 GiB** (`-79%`) |
-| `617 aa` (Large) | 9.023 s | **4.983 s** | **1.81×** | 11.4× | 36.2 GiB | **11.6 GiB** (`-68%`) |
-| `768 aa` (XL) | 13.862 s | **8.261 s** | **1.68×** | 10.7× | 37.0 GiB | **17.4 GiB** (`-53%`) |
+| `617 aa` (Large) | 9.023 s | **4.983 s** | **1.81×** | 7.8× | 36.5 GiB | **11.6 GiB** (`-68%`) |
+| `768 aa` (XL) | 13.862 s | **8.261 s** | **1.68×** | 8.8× | 37.0 GiB | **17.4 GiB** (`-53%`) |
 | `1,024 aa` (XXL) | OOM / >80 GiB | **22.40 s** (remat) | Fits unchunked | **9.66 s** compile | OOM | **29.9 GiB** (fits on 40 GB GPU) |
 
 ---

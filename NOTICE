@@ -1,0 +1,31 @@
+Third-Party Notices and Attribution
+===================================
+
+The `bc2_cuda/`, `csrc/`, `scripts/`, and `tests/` code in this repository is
+licensed under "THE COFFEE-WARE LICENSE" (Revision 42) (see LICENSE). It is a
+clean-room native C++/CUDA and Python integration layer built on top of the
+following upstream projects and model parameters, each of which remains governed
+by its own license:
+
+1. BindCraft2 (`third_party/BindCraft2`, unmodified submodule)
+   - Upstream: https://github.com/PacesaLab/BindCraft2
+   - Copyright (c) 2026 Martin Pacesa, University of Zurich, and BindCraft2 contributors
+   - License: BindCraft2 Source-Available License (Hosting-Restricted)
+     (see `third_party/BindCraft2/LICENSE`).
+
+2. colabfold-cuda (`third_party/colabfold-cuda`, forked submodule)
+   - Upstream: https://github.com/sokrypton/colabfold-cuda
+   - Fork: https://github.com/sanjyotshenoy/colabfold-cuda (branch `feat/af2-multimer-grad`)
+   - Author: Sergey Ovchinnikov (`sokrypton`)
+   - License: THE BEER-WARE LICENSE (Revision 42)
+     (see `third_party/colabfold-cuda/LICENSE`).
+
+3. AlphaFold 2 Model Parameters (downloaded separately, never redistributed here)
+   - Source: Google DeepMind AlphaFold 2
+   - License: Creative Commons Attribution 4.0 International (CC BY 4.0).
+
+4. Optional Runtime-Loaded NVIDIA cuEquivariance (`libcue_ops.so`)
+   - Not vendored, linked, or redistributed by this repository.
+   - Loaded dynamically at runtime via `dlopen()` only if the user installs
+     `cuequivariance-ops-cu12` or `cuequivariance-ops-cu13` in their Python
+     environment; governed by NVIDIA's license terms.

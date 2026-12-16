@@ -1,0 +1,58 @@
+# Python environments & caches
+.venv/
+.venv-cu13/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Build outputs
+build/
+build_csrc/
+build_spark/
+dist/
+profiles/
+.jax_cache/
+*.o
+*.a
+*.so
+*.cubin
+*.ptx
+*.fatbin
+
+# Model weights, fixtures, outputs & logs (never commit)
+weights/
+params/
+fixtures/
+*.npz
+*.npy
+*.pdb
+*.cif
+*.h5
+logs/
+*.log
+slurm-*.out
+slurm-*.err
+nsys-rep*
+*.nsys-rep
+*.sqlite
+*.qdrep
+
+# Local scratch & editor files
+tmp/
+.DS_Store
+.vscode/
+.idea/
+
+# Internal development notes, agent guides, and cluster-specific Slurm scripts
+PROJECT_GUIDE.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+project_memory/
+documentation/
+bindcraft2_cuda_implementation_blueprint.md
+scripts/*.sbatch
+scripts/build_crc.sh
+scripts/race_gpu.sh

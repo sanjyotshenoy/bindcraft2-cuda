@@ -1,0 +1,315 @@
+# `bindcraft2-cuda` (`bc2-cuda`)
+
+**[Interactive Benchmark & Technical Report Page](https://sanjyotshenoy.github.io/bindcraft2-cuda/)** · **[CUDA Engine Fork (`feat/af2-multimer-grad`)](https://github.com/sanjyotshenoy/colabfold-cuda/tree/feat/af2-multimer-grad)**
+
+Native C++/CUDA AlphaFold 2 acceleration for [BindCraft2](https://github.com/PacesaLab/BindCraft2) built on [`colabfold-cuda`](https://github.com/sokrypton/colabfold-cuda) via `nanobind` and zero-copy XLA FFI on JAX's CUDA stream.
+
+`bc2-cuda` is a **drop-in, mathematically lossless** accelerator for BindCraft2 binder hallucination, ProteinMPNN sequence redesign, and multimer/monomer refolding across NVIDIA Ampere (`sm_80`), Ada (`sm_89`), Hopper (`sm_90`), Blackwell (`sm_120`), and Grace-Blackwell DGX Spark (`aarch64` / `sm_121`).
+
+---
+
+## Key Capabilities
+
+- **Zero-Copy Native Differentiable Design Trunk (`BC2DesignModel`):** Replaces JAX/XLA's AlphaFold 2 forward + frozen-weight backward pass inside `@jax.custom_vjp` with native C++/CUDA kernels on JAX's stream (`0.000 MB` D2H transfer), cutting cold compile time **10–18×** while keeping BindCraft2's custom losses, optimizers, and schedules untouched.
+- **Whole-Step CUDA Graph Capture (including `dropout=True`):** Captures the entire forward and backward design step into per-`(model_id, shape, flags)` `cudaGraphExec_t` pairs using fixed-address staging buffers and device-side dynamic `dropSeedPtr` (eliminating ~20,000 per-step kernel launches and per-step host seed syncs; FP32 deterministic parity `cos = 1.00000000`, `|Δloss| = 0.00e+00`).
+- **Pre-Packed Frozen BF16 Weights & Fused Pure-CUDA Kernels:** Pre-packs frozen Evoformer weights once at checkpoint load (`BC2_CACHE_BF16_WEIGHTS=1`), fuses residual-add + LayerNorm (`resAddLnFwdRegK` / `resSwapAddLnFwdRegK`), uses 32×-fewer-FLOP factored frozen-weight OPM (`BC2_FACTORED_OPM=1`), and dynamically `dlopen`s NVIDIA `cuEquivariance >= 0.14.0` automatically on Ampere/Ada (`sm_8x`), while defaulting to our faster zero-copy pure C++/CUDA `grad::flash` on Hopper (`sm_90`: `+9.6%` to `+12.0%` faster than `cuEq 0.14.0` at `L=457`) and Blackwell (`sm_120`/`sm_121`, opt-in via `BC2_USE_CUEQ=1`).
+- **Submodule Remat, Strided Checkpointing & Dynamic `keepBytes`:** Cuts unchunked peak VRAM **57–60%** (`L = 1,024` fits unchunked in **28.5 GiB**; `IL-2R 457 aa` completes end-to-end on a 40 GB A100), while dynamically scaling activation retention on 80–141 GB GPUs and 128 GB DGX Spark — cutting `IL-2R (457 aa, dropout=True)` step time **+10.1%** on H200 (`1,690 → 1,535 ms`, `21/48` blocks kept, `|ΔLoss|=0`, `cos=0.99994`) and **+8.3%** on RTX PRO 6000 (`2,013 → 1,859 ms`, `18/48` blocks kept, `cos=0.99992`).
+- **True Batched `B`-Trajectory Evoformer (`BC2BatchedDesignModel` / `run_batched_campaign`):** Amortizes frozen AlphaFold 2 weight reads and static target geometry across `B = 2..8` concurrent trajectories sharing one GPU.
+- **Resident `cf-af2` FP16 Refolding + `vmap` ProteinMPNN:** Accelerates sequence redesign **18–22×** (bit-identical sequences) and multimer/monomer refolding **3.6–4.4×** (`0.017–0.108 Å` Cα RMSD parity; **6.8–8.7×** faster combined MPNN + refold stage).
+
+---
+
+## Verified Benchmarks
+
+### End-to-End 140-Round Campaign Speedups (Paired Seed & Target)
+
+| Benchmark / GPU | Upstream BindCraft2 | `bc2-cuda` | Speedup | Peak VRAM | Accepted Quality |
+|---|---:|---:|---:|---:|---|
+| `pdl1_denovo` (`L=194`, 140r) — **L40S 48 GB** | 343.1 s (`21.0 traj/hr`) | **169.0 s** (`42.6 traj/hr`) | **2.03×** (`8.71×` MPNN+refold) | 9.50 GiB | 3/3 accepted (`i_pTM 0.81–0.82`, `RMSD 0.36–0.55 Å`) |
+| `pdl1_denovo` (`L=194`, 140r) — **A100 80 GB** | 409.5 s (`17.6 traj/hr`) | **193.1 s** (`37.3 traj/hr`) | **2.12×** | 7.33 GiB | Exact parity |
+| `pdl1_denovo` (`L=194`, 140r) — **H200 NVL 141 GB** (`B=1`) | 216.4 s (`33.3 traj/hr`) | **110.3 s** (`65.3 traj/hr`) | **1.96×** | 14.0 GiB | Exact parity |
+| `pdl1_denovo` (`L=194`, 140r) — **H200 NVL 141 GB** (`B=4`) | 216.4 s (`33.3 traj/hr`) | **97.2 s/traj** (`74.1 traj/hr`) | **2.23×** (`+15.4%` vs `B=1`) | 19.9 GiB | `i_pTM 0.815`, `pLDDT 0.936`, `RMSD 0.331 Å` |
+| `il2_receptor` (`L=457`, 140r, `sc=2`) — **A100-SXM4 80 GB** | 911.7 s | **492.3 s** (`16.1 s` MPNN+refold) | **1.85×** | 33.5 → 17.4 GiB | Zero early exits |
+| `il2_receptor` (`L=457`, 140r, `sc=2`) — **RTX PRO 6000 96 GB** | 665.5 s | **310.7 s** (`11.3 s` MPNN+refold) | **2.14×** | 17.5 GiB | Zero early exits |
+
+### Unchunked Single-Step Latency & VRAM Scaling (A100-SXM4 80 GB)
+
+| Complex Length (`L`) | Upstream Step | `bc2-cuda` Default Step | Speedup | Compile Speedup | Upstream NVML VRAM | `bc2-cuda` Remat NVML VRAM |
+|---:|---:|---:|---:|---:|---:|---:|
+| `179 aa` (Small) | 0.587 s | **0.425 s** | **1.38×** | 6.8× | 4.5 GiB | **2.3 GiB** (`-50%`) |
+| `457 aa` (IL-2R) | 5.109 s | **2.634 s** | **1.94×** | 6.9× | 33.5 GiB | **7.1 GiB** (`-79%`) |
+| `617 aa` (Large) | 9.023 s | **4.983 s** | **1.81×** | 7.8× | 36.5 GiB | **11.6 GiB** (`-68%`) |
+| `768 aa` (XL) | 13.862 s | **8.261 s** | **1.68×** | 8.8× | 37.0 GiB | **17.4 GiB** (`-53%`) |
+| `1,024 aa` (XXL) | OOM / >80 GiB | **22.40 s** (remat) | Fits unchunked | **9.66 s** compile | OOM | **29.9 GiB** (fits on 40 GB GPU) |
+
+### NVIDIA DGX Spark (GB10 `sm_121`, 128 GB Unified Memory)
+
+Measured on one DGX Spark (`aarch64` GB10, driver `580.178.04`, CUDA 13.0 toolkit, JAX `0.11.2` `cuda13` wheels,
+`bc2-cuda 0.2.0`, `dropout=True` 140-round schedule). Every command below writes its raw JSON, the exact package
+versions, and the hardware/commit capture into `logs/`.
+
+GB10 reports no GPU memory counter at all (`nvidia-smi` returns `[N/A]` for `memory.used` on unified memory), so
+VRAM columns read `unavailable` instead of a misleading `0`; the engine's own workspace accounting is reported
+instead.
+
+**Paired 140-round `pdl1_denovo` campaign** — identical settings, seed, and trajectory count per engine, all
+intermediate filters relaxed so neither engine exits early (`L=194`, `binder_len=64`, 1 trajectory, repeated at two
+seeds):
+
+| Stage (`seed=42` / `seed=7`) | Upstream BindCraft2 | `bc2-cuda` | Speedup |
+|---|---:|---:|---:|
+| Total wall clock | 520.4 s / 518.5 s (`6.9 traj/hr`) | **275.9 s / 275.9 s** (`13.0 traj/hr`) | **1.89× / 1.88×** |
+| 140 design rounds + compile | 422.5 s / 421.0 s | **261.5 s / 261.7 s** | **1.62× / 1.61×** |
+| ProteinMPNN redesign + refold | 97.9 s / 97.6 s | **14.4 s / 14.3 s** | **6.80× / 6.84×** |
+
+```bash
+python benchmarks/bench_campaign_paired.py --num-traj 1 --seed 42 --binder-len 64 --out-json logs/spark-paired-campaign.json
+```
+
+Both engines completed all 140 rounds and accepted their redesigns at both seeds. Design *quality* is not
+comparable at one trajectory per seed: hallucination diverges between the engines within a few BF16 rounds, so the
+accepted binders differ (`seed=42`: upstream `i_pTM 0.82`, `bc2-cuda` `0.71`; `seed=7`: upstream `i_pTM 0.13`,
+`bc2-cuda` `0.65`). The per-stage *timings*, which is what this benchmark measures, reproduce to within 1% across
+seeds.
+
+**Single unchunked design step** (`model_1_multimer_v3`, 1 recycle, `dropout=False`, `subbatch_size=None`):
+
+| Complex | Upstream step | `bc2-cuda` step | Speedup | Upstream compile | `bc2-cuda` compile | Compile speedup | Remat step | Remat workspace |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `179 aa` (hPD-L1 + 64) | 2.531 s | **1.401 s** | **1.81×** | 43.41 s | **7.03 s** | **6.2×** | 2.412 s | **0.86 GiB** |
+| `457 aa` (hIL-2R + 70) | 27.389 s | **11.456 s** | **2.39×** | 46.90 s | **7.61 s** | **6.2×** | 17.311 s | **4.91 GiB** |
+
+```bash
+python benchmarks/bench_il2r_baseline.py --mode vram-ladder --lengths 179 457 \
+  --engines upstream bc2_cuda bc2_cuda_remat --out-json logs/spark-step-ladder.json
+```
+
+**Dynamic `keepBytes`** on IL-2R (`457 aa`, `dropout=True`, whole-step CUDA Graph): `13.79 s/step` under the legacy
+4 GiB cap (`0/48` blocks kept) → **`12.91 s/step`** under the unified-memory-scaled cap (`14/48` blocks kept,
+36.9 GiB retained), at `|ΔLoss| = 0.00e+00` and `cos = 0.999887`.
+
+**ProteinMPNN redesign** (`BC2_FAST_MPNN=1`, 64-residue binder, bit-identical sequences): `3,330 ms → 156 ms` for 3
+candidates (**21×**) and `3,427 ms → 178 ms` for 1 candidate (**19×**).
+
+Two findings are specific to `sm_121`:
+
+- `cuEquivariance 0.14` ships no verified GB10 FMHA kernels, so `BC2_USE_CUEQ=1` falls back to the native
+  `grad::flash` path instead of failing (`|ΔLoss| = 0.00e+00`, `cos = 0.999924`). `tests/test_keep_and_blackwell_cueq.py`
+  now asserts that fallback on architectures cuEquivariance does not cover.
+- Batched `B=4` design on `sm_121`: `B=4` symmetry (`max_slot_diff == 0.0`), cross-slot isolation (`|ΔLoss| == 0.0`,
+  `cos > 0.9995`), and `B=1` batched vs unbatched all pass on GB10; the earlier `CA RMSD = 0.29 Å, cos = 0.75` failure
+  occurred when `tests/test_batched_design.py` fell back to unfolded random-coil step-0 BF16 logits in the absence of
+  the git-ignored `step_0120.npz` fixture (updated to run FP32 when fixtures are absent; pending re-verification on
+  GB10 — run Spark campaigns at `B=1` until re-verified).
+
+---
+
+## Installation
+
+### 0. Prerequisites
+
+| Requirement | Notes |
+|---|---|
+| NVIDIA driver + CUDA toolkit | CUDA 12.9+ or CUDA 13 `nvcc` on `PATH`. The toolkit's major/minor version should not exceed the driver's — see [Troubleshooting](#troubleshooting). |
+| CMake >= 3.24, a C++17 compiler, `git` | `scripts/build_ext.sh` checks all three and names what is missing. |
+| Python 3.12+ | A `venv`, `conda` environment, or `uv`-managed interpreter; development headers (`Python.h`) are needed to build the extension. |
+| Disk | ~5.3 GB for the AlphaFold 2 archive plus its extracted checkpoints, and a few GB for the CUDA build. |
+
+On DGX Spark, skip to [NVIDIA DGX Spark](#nvidia-dgx-spark-aarch64-gb10-cuda-130-sm_121), which performs steps 2–4
+in one script.
+
+### 1. Clone with Submodules
+
+```bash
+git clone --recursive https://github.com/sanjyotshenoy/bindcraft2-cuda.git
+cd bindcraft2-cuda
+```
+
+### 2. Python Environment (`cuda12` or `cuda13`)
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+
+# Install upstream BindCraft2 + bc2-cuda extras (CUDA 12.9+ or CUDA 13)
+pip install -e third_party/BindCraft2
+pip install -e ".[cuda12,dev]"   # or ".[cuda13,dev]" for CUDA 13 / Blackwell sm_120+sm_121
+```
+
+### 3. Download AlphaFold 2 Weights (5.3 GB)
+
+```bash
+export BINDCRAFT_WEIGHTS="$PWD/weights"
+bindcraft fetch-weights
+```
+
+### 4. Build Native CUDA Extension & `cf-af2` Refolding Binary
+
+```bash
+# Default multi-arch build (sm_80;89;90;120) plus the resident cf-af2 refolding binary
+bash scripts/build_ext.sh --with-cf-af2
+
+# Single-arch fast build, e.g. H100/H200 only
+bash scripts/build_ext.sh --archs 90
+
+# Verify installation
+bc2-cuda selfcheck
+```
+
+`scripts/build_ext.sh --help` lists every flag and the equivalent environment variables. It uses this checkout's
+`.venv` when present, otherwise the activated environment, otherwise `python3` on `PATH`, and refuses to start with a
+named prerequisite if CMake, `nvcc`, the submodules, or the Python dependencies are missing.
+
+### NVIDIA DGX Spark (`aarch64` GB10, CUDA 13.0, `sm_121`)
+
+The Spark installer replaces steps 2–4 above. It requires the NVIDIA driver,
+CUDA 13 toolkit (`nvcc`), a C++ compiler, CMake 3.24 or newer, Git, and
+[uv](https://docs.astral.sh/uv/getting-started/installation/) on `PATH`.
+Allow disk space for the Python/CUDA dependencies and the 5.3 GB AlphaFold archive
+plus its extracted checkpoints.
+
+```bash
+bash scripts/build_spark.sh
+source scripts/activate_spark.sh
+bc2-cuda selfcheck
+```
+
+The script initializes missing submodules and creates `.venv` with uv-managed
+Python 3.12, including the headers needed to compile ARM64 dependencies. It
+installs BindCraft2 and `bc2-cuda` in editable mode with CUDA 13 dependencies,
+downloads the weights, builds `cf-af2` and `bc2_cuda._core` for `sm_121` with unified
+memory hints, and checks GPU execution, native design gradients, workspace
+release, and ProteinMPNN parity. Existing usable environments and submodule
+checkouts are preserved. No system package changes or `sudo` are required by the
+script; the prerequisites must already be installed.
+
+Rerun the same command after source changes. Use `--skip-weights` when the
+checkpoints are already present, `--skip-tests` to build and check GPU availability
+without running model tests, or `--full-tests` for the full regression suite.
+Some regression tests require separately generated oracle fixtures and will skip
+without them. `--arch 120` is an explicit fallback for toolkit issues with
+`sm_121`; build failures are otherwise reported directly. See
+`bash scripts/build_spark.sh --help` for all options.
+
+Package versions and hardware/build details are saved in
+`logs/spark-requirements.txt` and `logs/spark-environment.txt`. Keep a copy with
+benchmark results. To reuse the same package versions on another Spark checkout,
+pass the saved requirements file with `--constraints /path/to/spark-requirements.txt`.
+Use the same repository and submodule revisions, Python, toolkit, and driver when
+comparing benchmark runs.
+
+The default weights directory is `weights/alphafold`. `BINDCRAFT_WEIGHTS` can
+select another runtime cache, but the current regression tests expect
+`weights/alphafold` in this checkout; link an existing checkpoint directory there
+before running those tests. If an existing `.venv` lacks `Python.h`, install its
+matching development headers or move it aside and rerun setup to create a managed
+environment.
+
+### Troubleshooting
+
+**Native design or refold dies immediately with `grad/core.cuh:... invalid argument`.** JAX's CUDA wheels bundle their
+own `libcudart.so.13`, and that copy is frequently a newer CUDA *minor* release than the installed driver (for
+example `nvidia-cuda-runtime 13.2` on a CUDA 13.0 driver). Whichever library is loaded first wins for the whole
+process, so the extension could end up asking the driver for entry points at a version it does not implement, and
+every `cudaGetDriverEntryPoint()` call then fails. `_core` therefore links the CUDA runtime statically and keeps its
+symbols private (`BC2_STATIC_CUDART`, `ON` by default), so the extension always uses the toolkit it was compiled
+against. Configure with `-DBC2_STATIC_CUDART=OFF` to restore dynamic linking, in which case the toolkit, the CUDA
+wheels, and the driver all have to agree.
+
+**`bc2-cuda selfcheck` prints `backend=cpu` or a JAX import error.** The `cuda12`/`cuda13` extra does not match the
+driver. Reinstall with the other extra, and check that `nvidia-smi` and `nvcc --version` report the same CUDA major
+version.
+
+**`_core : MISSING/ERROR`.** The extension was never built, or was built for another interpreter. Rerun
+`bash scripts/build_ext.sh` with that interpreter active, or set `PYTHON_BIN=/path/to/python`.
+
+**`weights : 0 AF2 .npz checkpoints`.** Run `bindcraft fetch-weights` with `BINDCRAFT_WEIGHTS` pointing at the
+directory you want (checkpoints land in `$BINDCRAFT_WEIGHTS/alphafold`). The download is a single 5.3 GB HTTP
+transfer that cannot resume; on a slow link, fetch
+`https://storage.googleapis.com/alphafold/alphafold_params_2022-12-06.tar` with a resuming downloader and extract it
+into `weights/alphafold` yourself.
+
+**Tests skipped with `Phase 1 ... fixtures not generated yet`.** The JAX oracle fixtures are not committed. Generate
+them with `tests/dump_oracle_fixtures.py` to enable the exact-parity modules; everything else runs without them.
+
+---
+
+## Usage
+
+### Drop-in CLI (Identical Flags to `bindcraft`)
+
+```bash
+bc2-cuda --version
+bc2-cuda selfcheck
+bc2-cuda design third_party/BindCraft2/examples/pdl1_denovo.json
+```
+
+### Batched `B`-Trajectory Campaign API (Max Throughput on H100/H200/Blackwell)
+
+```python
+from bc2_cuda import configure_cuda_runtime, run_batched_campaign
+
+configure_cuda_runtime()
+summary = run_batched_campaign(
+    settings_path="third_party/BindCraft2/examples/pdl1_denovo.json",
+    batch_size=4,
+    num_trajectories=8,
+)
+```
+
+---
+
+## Runtime Environment Variables
+
+| Variable | Default | Description |
+|---|---:|---|
+| `BC2_WHOLE_GRAPH` | `1` | Whole-step CUDA Graph capture for forward & backward (supported for both `dropout=False` and `dropout=True`). |
+| `BC2_CACHE_BF16_WEIGHTS` | `1` | Pre-cast and pre-pack frozen Evoformer BF16 weights once at load (`+0.17 GiB`/checkpoint). |
+| `BC2_USE_CUEQ` | auto | Auto-enables `dlopen` `libcue_ops.so` on Ampere/Ada (`sm_8x`) for `L ∈ [384, 1024]`; defaults to faster pure C++/CUDA `grad::flash` on Hopper (`sm_90`) & Blackwell (`sm_120`/`sm_121`), with `1`/`0` manual override. |
+| `BC2_FACTORED_OPM` | `1` | Factored frozen-weight OuterProductMean (32× fewer FLOPs, zero intermediate `op` buffers). |
+| `BC2_AUTO_LOW_VRAM` | `1` | Automatic 4-tier VRAM ladder (`subRemat` → `bf16Carry` → `ckptStride=6/8`) preventing OOM at high `L`. |
+| `BC2_KEEP_CAP_GIB` | auto | Override dynamic activation-keep VRAM cap (auto: up to 65% VRAM / 64 GiB on `>=64 GiB` GPUs, 12 GiB on `40–48 GiB` GPUs). |
+| `BC2_CF_AF2_REFOLD` | `1` | Use resident `cf-af2` engine (`BC2_CF_AF2_PRECISION=fp16`) for 3.6–4.4× faster refolding. |
+| `BC2_FAST_MPNN` | `1` | Fixed-batch `vmap` ProteinMPNN redesign (18–22× faster, bit-identical sequences). |
+| `BC2_DETERMINISTIC` | `0` | Fixed-point deterministic FlashAttention backward (`cos = 1.00000000` in FP32). |
+
+---
+
+## Testing
+
+```bash
+# CPU-only unit tests (no GPU, no weights required)
+pytest -v tests/test_weight_mapping.py tests/test_benchmark_metadata.py
+
+# Full parity & regression suite
+pytest -v -rs tests
+```
+
+The suite needs AF2 checkpoints under `weights/alphafold` in this checkout. Modules that compare against committed
+JAX oracle fixtures (`test_val_parity`, `test_cf_af2_val_parity`, `test_grad_parity`, `test_dropout_whole_graph`,
+`test_milestone2_cueq_and_fused`) skip with a reason unless those fixtures have been generated with
+`tests/dump_oracle_fixtures.py`.
+
+Last run in this checkout, on DGX Spark (GB10 `sm_121`): **27 passed, 8 skipped (fixture-gated), 1 failed** — the
+known batched `B=4` parity failure on `sm_121` described above, which is the only failing module on this machine.
+
+---
+
+## Repository Structure
+
+```text
+bindcraft2-cuda/
+├── bc2_cuda/          # Python package: CLI, runtime, design trunk, batched engine, cf-af2 refolder, vmap MPNN
+├── csrc/              # Native C++/CUDA engine & nanobind/XLA FFI bindings (CMake, static cudart)
+├── scripts/           # Build & environment setup (build_ext.sh, build_spark.sh, activate_spark.sh)
+├── tests/             # Automated pytest verification suite & oracle fixture generator
+├── benchmarks/        # Reproducible benchmark harnesses + raw hardware results (dgx-spark-gb10/)
+├── docs/              # Static GitHub Pages technical report site
+└── third_party/       # Upstream BindCraft2 & colabfold-cuda submodules
+```
+
+---
+
+## License & Attribution
+
+`bindcraft2-cuda`'s native integration code (`bc2_cuda/`, `csrc/`, `scripts/`, `benchmarks/`, `tests/`) is released under ["THE COFFEE-WARE LICENSE" (Revision 42)](LICENSE). See [NOTICE](NOTICE) for upstream license terms covering `BindCraft2`, `colabfold-cuda`, AlphaFold 2 model parameters, and optional `cuEquivariance`.

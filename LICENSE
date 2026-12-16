@@ -1,0 +1,12 @@
+----------------------------------------------------------------------------
+"THE COFFEE-WARE LICENSE" (Revision 42):
+
+Sanjyot Shenoy <https://github.com/sanjyotshenoy> wrote this. As long as you
+retain this notice you can do whatever you want with this stuff. If we meet
+some day, and you think this stuff is worth it, you can buy me a coffee in
+return.
+----------------------------------------------------------------------------
+
+This covers this repository's own code (`bc2_cuda/`, `csrc/`, `scripts/`,
+`tests/`). Third-party submodules, optional runtime libraries, and model
+parameters keep their own licenses; see `NOTICE` for details.

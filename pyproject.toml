@@ -1,0 +1,55 @@
+[project]
+name = "bc2-cuda"
+version = "0.2.0"
+description = "Native C++/CUDA AlphaFold 2 forward and differentiable design acceleration for BindCraft2"
+readme = "README.md"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+keywords = ["alphafold2", "bindcraft2", "protein-design", "cuda", "jax", "xla-ffi"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "numpy",
+    "nanobind>=2.0",
+]
+
+[project.optional-dependencies]
+cuda12 = [
+    "jax[cuda12]>=0.11,<0.12",
+    "cuequivariance>=0.14",
+    "cuequivariance-jax>=0.14",
+    "cuequivariance-ops-cu12>=0.14",
+    "nvidia-ml-py",
+]
+cuda13 = [
+    "jax[cuda13]>=0.11,<0.12",
+    "cuequivariance>=0.14",
+    "cuequivariance-jax>=0.14",
+    "cuequivariance-ops-cu13>=0.14",
+    "nvidia-ml-py",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+bc2-cuda = "bc2_cuda.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["bc2_cuda*"]
+
+[tool.setuptools.package-data]
+bc2_cuda = ["_core*.so"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

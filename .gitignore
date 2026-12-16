@@ -1,0 +1,44 @@
+# Python environments & caches
+.venv/
+.venv-cu13/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Build outputs
+build/
+build_csrc/
+build_spark/
+dist/
+profiles/
+.jax_cache/
+*.o
+*.a
+*.so
+*.cubin
+*.ptx
+*.fatbin
+
+# Model weights, fixtures, outputs & logs (never commit)
+weights/
+params/
+fixtures/
+*.npz
+*.npy
+*.pdb
+*.cif
+*.h5
+logs/
+*.log
+nsys-rep*
+*.nsys-rep
+*.sqlite
+*.qdrep
+
+# Local scratch & editor files
+tmp/
+.DS_Store
+.vscode/
+.idea/

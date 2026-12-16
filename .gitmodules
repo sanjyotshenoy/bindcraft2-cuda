@@ -1,0 +1,7 @@
+[submodule "third_party/BindCraft2"]
+	path = third_party/BindCraft2
+	url = https://github.com/PacesaLab/BindCraft2.git
+[submodule "third_party/colabfold-cuda"]
+	path = third_party/colabfold-cuda
+	url = https://github.com/sanjyotshenoy/colabfold-cuda.git
+	branch = feat/af2-multimer-grad

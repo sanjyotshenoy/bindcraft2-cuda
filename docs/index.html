@@ -1791,9 +1791,12 @@
       </table>
     </div>
     <p class="chart-note" style="margin-top:-.4rem;margin-bottom:1.1rem">
-      <strong>Provenance note:</strong> A100-SXM4 80 GB <code>179&ndash;1,024 aa</code> comparisons are measured head-to-head
+      <strong>Provenance &amp; attribution note:</strong> A100-SXM4 80 GB <code>179&ndash;1,024 aa</code> comparisons are measured head-to-head
       on identical hardware; TurboCraft2 v1.0.3 RTX PRO 6000 CUDA 13 + <code>cuEquivariance 0.14</code> numbers reference
-      its published December 2026 benchmark ledger. Zero TurboCraft2 source code is used in <code>bindcraft2-cuda</code>.
+      its published December 2026 benchmark ledger. <code>bc2_cuda/async_stage.py</code> closely mirrors TurboCraft2&rsquo;s
+      pipelined gradient-stage pattern (<code>_consume_pending</code>) and is covered under the
+      <a href="https://github.com/sanjyotshenoy/bindcraft2-cuda/blob/main/LICENSES/AriaxBio-SAL-1.0.txt">Ariax Bio Source-Available License 1.0</a>
+      (see <a href="https://github.com/sanjyotshenoy/bindcraft2-cuda/blob/main/NOTICE">NOTICE</a>).
     </p>
 
     <div class="two-col">

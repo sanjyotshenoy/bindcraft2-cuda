@@ -1,11 +1,12 @@
 Third-Party Notices and Attribution
 ===================================
 
-The `bc2_cuda/`, `csrc/`, `scripts/`, and `tests/` code in this repository is
-licensed under "THE COFFEE-WARE LICENSE" (Revision 42) (see LICENSE). It is a
-clean-room native C++/CUDA and Python integration layer built on top of the
-following upstream projects and model parameters, each of which remains governed
-by its own license:
+Original code in `bc2_cuda/`, `csrc/`, `scripts/`, `benchmarks/`, and `tests/`
+is licensed under "THE COFFEE-WARE LICENSE" (Revision 42) (see `LICENSE`),
+except where noted below (specifically `bc2_cuda/async_stage.py`, which is
+governed by Ariax Bio Source-Available License 1.0). Upstream projects,
+submodules, optional runtime libraries, and model parameters remain governed
+by their own licenses:
 
 1. BindCraft2 (`third_party/BindCraft2`, unmodified submodule)
    - Upstream: https://github.com/PacesaLab/BindCraft2
@@ -20,11 +21,26 @@ by its own license:
    - License: THE BEER-WARE LICENSE (Revision 42)
      (see `third_party/colabfold-cuda/LICENSE`).
 
-3. AlphaFold 2 Model Parameters (downloaded separately, never redistributed here)
+3. TurboCraft2 (Ariax Bio, LLC)
+   - Upstream: https://github.com/cytokineking/TurboCraft2
+   - Copyright (c) 2026 Ariax Bio, LLC
+   - License: Ariax Bio Source-Available License 1.0
+     (`SPDX-License-Identifier: LicenseRef-AriaxBio-SAL-1.0`, verbatim in
+     `LICENSES/AriaxBio-SAL-1.0.txt`; commercial licensing: licensing@ariax.bio).
+   - Attribution & covered material:
+     - `bc2_cuda/async_stage.py` (`_retire_pending` and the single-target
+       schedule guard) closely mirrors TurboCraft2's `bindcraft/trajectory.py`
+       (`_consume_pending`) and is governed by `LicenseRef-AriaxBio-SAL-1.0`
+       (alongside upstream BindCraft2's `LicenseRef-BindCraft2-SAL`).
+     - This repository also builds on several optimization patterns pioneered
+       or popularized by TurboCraft2, including `cuda_async` allocator defaults,
+       submodule rematerialization, and fixed-batch `vmap` ProteinMPNN redesign.
+
+4. AlphaFold 2 Model Parameters (downloaded separately, never redistributed here)
    - Source: Google DeepMind AlphaFold 2
    - License: Creative Commons Attribution 4.0 International (CC BY 4.0).
 
-4. Optional Runtime-Loaded NVIDIA cuEquivariance (`libcue_ops.so`)
+5. Optional Runtime-Loaded NVIDIA cuEquivariance (`libcue_ops.so`)
    - Not vendored, linked, or redistributed by this repository.
    - Loaded dynamically at runtime via `dlopen()` only if the user installs
      `cuequivariance-ops-cu12` or `cuequivariance-ops-cu13` in their Python

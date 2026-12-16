@@ -3,7 +3,7 @@ name = "bc2-cuda"
 version = "0.2.0"
 description = "Native C++/CUDA AlphaFold 2 forward and differentiable design acceleration for BindCraft2"
 readme = "README.md"
-license-files = ["LICENSE", "NOTICE"]
+license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
 requires-python = ">=3.12"
 keywords = ["alphafold2", "bindcraft2", "protein-design", "cuda", "jax", "xla-ffi"]
 classifiers = [

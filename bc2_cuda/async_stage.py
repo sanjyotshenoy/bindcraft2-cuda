@@ -1,3 +1,8 @@
+# SPDX-License-Identifier: LicenseRef-AriaxBio-SAL-1.0 AND LicenseRef-BindCraft2-SAL
+# Adapted from the 1-step pipelined gradient-stage pattern (`_consume_pending` and
+# single-target schedule guard) in Ariax Bio's TurboCraft2 (`bindcraft/trajectory.py`,
+# https://github.com/cytokineking/TurboCraft2, Copyright (c) 2026 Ariax Bio, LLC),
+# built on upstream PacesaLab/BindCraft2. See `LICENSES/AriaxBio-SAL-1.0.txt` and `NOTICE`.
 """1-step pipelined async gradient stage eliminating per-step host sync stalls."""
 from __future__ import annotations
 

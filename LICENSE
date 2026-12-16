@@ -7,6 +7,9 @@ some day, and you think this stuff is worth it, you can buy me a coffee in
 return.
 ----------------------------------------------------------------------------
 
-This covers this repository's own code (`bc2_cuda/`, `csrc/`, `scripts/`,
-`tests/`). Third-party submodules, optional runtime libraries, and model
-parameters keep their own licenses; see `NOTICE` for details.
+This covers this repository's original code (`bc2_cuda/`, `csrc/`, `scripts/`,
+`benchmarks/`, `tests/`), except `bc2_cuda/async_stage.py`, which closely
+mirrors TurboCraft2's pipelined design stage and is governed by the Ariax Bio
+Source-Available License 1.0 (`LICENSES/AriaxBio-SAL-1.0.txt`). Third-party
+submodules, optional runtime libraries, and model parameters keep their own
+licenses; see `NOTICE` for details.

@@ -68,6 +68,8 @@ def test_cf_af2_refold_parity_and_speed_gpu() -> None:
         pytest.skip("cf-af2 binary not built")
 
     case_files = _load_refold_cases()
+    if not case_files:
+        pytest.skip("Phase 1 refold_cases fixtures not generated yet")
     models = tuple(sorted({str(np.load(f)["model_name"]) for f in case_files}))
     predictor = BC2ValPredictor(
         presets=models,

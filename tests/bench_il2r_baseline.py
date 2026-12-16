@@ -36,6 +36,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.benchmark_utils import format_gib, memory_mib
+
+
 AF2_WEIGHTS_DIR = REPO_ROOT / "weights" / "alphafold"
 PDL1_SETTINGS = REPO_ROOT / "third_party" / "BindCraft2" / "examples" / "pdl1_denovo.json"
 IL2R_SETTINGS = REPO_ROOT / "third_party" / "BindCraft2" / "examples" / "il2_receptor.json"
@@ -61,29 +64,29 @@ def _get_gpu_name() -> str:
 
 
 class _NvmlPoller:
-    """Polls nvidia-smi memory.used (MiB) at 50 ms intervals for exact process-free peak GPU VRAM."""
+    """Sample device-wide memory.used; None means unavailable (e.g. GB10)."""
 
     def __init__(self, interval_s: float = 0.05):
         self.interval_s = interval_s
-        self.peak_mib = 0.0
+        self.peak_mib: float | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
-    def _sample(self) -> float:
+    def _sample(self) -> float | None:
         try:
             cmd = ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
             vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
             if vis:
                 cmd.extend(["-i", vis.split(",")[0]])
-            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
-            return float(out.splitlines()[0].strip())
+            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2.0).strip()
+            return memory_mib(out.splitlines()[0])
         except Exception:
-            return 0.0
+            return None
 
     def _run(self) -> None:
         while not self._stop.is_set():
             v = self._sample()
-            if v > self.peak_mib:
+            if v is not None and (self.peak_mib is None or v > self.peak_mib):
                 self.peak_mib = v
             self._stop.wait(self.interval_s)
 
@@ -96,7 +99,7 @@ class _NvmlPoller:
         self._stop.set()
         self._thread.join(timeout=2.0)
         v = self._sample()
-        if v > self.peak_mib:
+        if v is not None and (self.peak_mib is None or v > self.peak_mib):
             self.peak_mib = v
 
 
@@ -287,10 +290,10 @@ def _run_vram_isolated(engine: str, total_len: int, warmup_steps: int, bench_ste
     ]
     with _NvmlPoller(interval_s=0.05) as poller:
         proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
-    peak_nvml_gib = poller.peak_mib / 1024.0
+    peak_nvml_gib = None if poller.peak_mib is None else round(poller.peak_mib / 1024.0, 3)
     if proc.returncode == 0 and out_json.is_file():
         res = json.loads(out_json.read_text())
-        res["nvml_peak_gib"] = round(peak_nvml_gib, 3)
+        res["nvml_peak_gib"] = peak_nvml_gib
     else:
         err_tail = (proc.stderr or proc.stdout or "")[-600:]
         is_oom = any(k in err_tail.lower() for k in ("out of memory", "resource_exhausted", "oom", "cudamalloc", "allocation failed"))
@@ -299,7 +302,7 @@ def _run_vram_isolated(engine: str, total_len: int, warmup_steps: int, bench_ste
             "label": LADDER_SPECS[total_len][0],
             "target_L": total_len,
             "status": "OOM" if is_oom else f"ERR({proc.returncode})",
-            "nvml_peak_gib": round(peak_nvml_gib, 3),
+            "nvml_peak_gib": peak_nvml_gib,
             "error_tail": err_tail.strip().splitlines()[-1] if err_tail.strip() else "",
         }
     shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -503,14 +506,14 @@ def main() -> int:
                 results["runs"].append(r)
                 if r["status"] == "PASS":
                     print(
-                        f"  PASS | NVML={r['nvml_peak_gib']:.2f} GiB | JAX={r['jax_peak_gib']:.2f} GiB | "
+                        f"  PASS | NVML={format_gib(r['nvml_peak_gib'])} | JAX={r['jax_peak_gib']:.2f} GiB | "
                         f"csrc_ws={r['csrc_ws_gib']:.2f} GiB | warm={r['warm_step_s']:.3f}s | "
                         f"compile={r['compile_est_s']:.2f}s | finite={r['finite']}",
                         flush=True,
                     )
                 else:
                     print(
-                        f"  {r['status']} | NVML={r['nvml_peak_gib']:.2f} GiB | {r.get('error_tail', '')}",
+                        f"  {r['status']} | NVML={format_gib(r['nvml_peak_gib'])} | {r.get('error_tail', '')}",
                         flush=True,
                     )
         if args.out_json is not None:
@@ -538,12 +541,12 @@ def main() -> int:
         ]
         with _NvmlPoller(interval_s=0.10) as poller:
             proc = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
-        peak_nvml_gib = poller.peak_mib / 1024.0
+        peak_nvml_gib = None if poller.peak_mib is None else round(poller.peak_mib / 1024.0, 3)
         if proc.returncode != 0 or not worker_json.is_file():
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise RuntimeError(f"IL-2R worker failed (rc={proc.returncode})")
         res = json.loads(worker_json.read_text())
-        res["nvml_peak_gib"] = round(peak_nvml_gib, 3)
+        res["nvml_peak_gib"] = peak_nvml_gib
         shutil.rmtree(tmp_dir, ignore_errors=True)
         print(
             f"\n=== SUMMARY [{res['engine']} on {res['gpu']}] ===\n"
@@ -551,7 +554,7 @@ def main() -> int:
             f"  Traj times     : {res['traj_times_s']} s\n"
             f"  MPNN+refold    : {res['redesign_val_times_s']} s\n"
             f"  Warm traj      : {res['warm_traj_s']:.2f}s -> {res['warm_traj_per_hr']:.2f} traj/hr\n"
-            f"  Peak NVML VRAM : {res['nvml_peak_gib']:.2f} GiB\n",
+            f"  Peak NVML VRAM : {format_gib(res['nvml_peak_gib'])}\n",
             flush=True,
         )
         if args.out_json is not None:

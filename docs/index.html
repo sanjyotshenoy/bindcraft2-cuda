@@ -623,6 +623,15 @@
     color:var(--s-kit);
     border:1px solid color-mix(in srgb,var(--s-kit) 34%,transparent);
   }
+  .badge-warn{
+    display:inline-block;
+    padding:.1rem .48rem;
+    border-radius:999px;
+    font:650 .72rem/1.3 var(--mono);
+    background:color-mix(in srgb,var(--s-warn) 16%,transparent);
+    color:var(--s-warn);
+    border:1px solid color-mix(in srgb,var(--s-warn) 34%,transparent);
+  }
   .badge-live{
     display:inline-block;
     padding:.1rem .48rem;
@@ -776,7 +785,8 @@
       <a href="#memory">04 Memory &amp; Refolding</a>
       <a href="#comparison">05 Architecture &amp; Comparison</a>
       <a href="#parity">06 Parity &amp; Regression</a>
-      <a href="#quickstart">07 Quickstart &amp; DGX Spark</a>
+      <a href="#spark">07 DGX Spark Results</a>
+      <a href="#quickstart">08 Quickstart &amp; Install</a>
     </nav>
   </div>
 </header>
@@ -1875,9 +1885,167 @@
     </div>
   </article>
 
-  <!-- 07: QUICKSTART & DGX SPARK -->
+  <!-- 07: MEASURED ON DGX SPARK -->
+  <article class="campaign" id="spark">
+    <p class="campaign-index">07 / Measured on NVIDIA DGX Spark (GB10)</p>
+    <h2>1.89&times; end-to-end and 6.80&times; MPNN+refold on a single GB10</h2>
+    <p class="section-intro">
+      Every number in this section was measured on one NVIDIA DGX Spark (<code>aarch64</code> GB10,
+      <code>sm_121</code>, 128 GB unified memory, driver <code>580.178.04</code>, CUDA 13.0 toolkit, JAX
+      <code>0.11.2</code> <code>cuda13</code> wheels, <code>bc2-cuda 0.2.0</code>) with the benchmark drivers in
+      <code>tests/</code>, which write their raw JSON and a full environment capture into <code>logs/</code>.
+    </p>
+    <div class="bio-impact">
+      <strong>Reading the memory columns:</strong> GB10 exposes no GPU memory counter &mdash;
+      <code>nvidia-smi --query-gpu=memory.used</code> returns <code>[N/A]</code> on unified memory. The benchmark
+      drivers report <code>unavailable</code> rather than a misleading <code>0</code>, so Spark memory figures below
+      come from the CUDA engine's own workspace accounting, not from NVML.
+    </div>
+
+    <div class="compact-runtime">
+      <div class="card-head">
+        <h3>Paired 140-round <code>pdl1_denovo</code> campaign (<code>L=194</code>, 1 trajectory, <code>seed=42</code>)</h3>
+        <p class="card-sub">Identical settings per engine, intermediate filters relaxed so neither engine exits early &middot; lower is better &middot; repeated at <code>seed=7</code>: 518.5 &rarr; 275.9 s (1.88&times;), MPNN+refold 97.6 &rarr; 14.3 s (6.84&times;)</p>
+      </div>
+      <div class="chart-key">
+        <span class="key-item"><i class="swatch sw-ref"></i>Upstream BindCraft2</span>
+        <span class="key-item"><i class="swatch sw-native"></i><code>bc2-cuda</code></span>
+      </div>
+
+      <div class="group-block">
+        <div class="group-title">Total wall clock <span>1.89&times; &middot; 6.9 &rarr; 13.0 traj/hr</span></div>
+        <div class="mini-bars">
+          <div class="mini-row">
+            <div class="bar-label">Upstream</div>
+            <div class="bar-track"><div class="bar-fill ref" style="width:100%">520.4 s</div></div>
+            <div class="bar-val">520.4 s</div>
+          </div>
+          <div class="mini-row">
+            <div class="bar-label">bc2-cuda</div>
+            <div class="bar-track"><div class="bar-fill native" style="width:53.0%">275.9 s</div></div>
+            <div class="bar-val">275.9 s <span class="fit-ratio">1.89&times;</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="group-block">
+        <div class="group-title">140 design rounds + compile <span>1.62&times;</span></div>
+        <div class="mini-bars">
+          <div class="mini-row">
+            <div class="bar-label">Upstream</div>
+            <div class="bar-track"><div class="bar-fill ref" style="width:100%">422.5 s</div></div>
+            <div class="bar-val">422.5 s</div>
+          </div>
+          <div class="mini-row">
+            <div class="bar-label">bc2-cuda</div>
+            <div class="bar-track"><div class="bar-fill native" style="width:61.9%">261.5 s</div></div>
+            <div class="bar-val">261.5 s <span class="fit-ratio">1.62&times;</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="group-block">
+        <div class="group-title">ProteinMPNN redesign + refold <span>6.80&times;</span></div>
+        <div class="mini-bars">
+          <div class="mini-row">
+            <div class="bar-label">Upstream</div>
+            <div class="bar-track"><div class="bar-fill ref" style="width:100%">97.9 s</div></div>
+            <div class="bar-val">97.9 s</div>
+          </div>
+          <div class="mini-row">
+            <div class="bar-label">bc2-cuda</div>
+            <div class="bar-track"><div class="bar-fill native" style="width:14.7%">14.4 s</div></div>
+            <div class="bar-val">14.4 s <span class="fit-ratio kit">6.80&times;</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="bio-impact">
+      <strong>Timing reproduces, trajectories do not:</strong> hallucination diverges between the two engines within a
+      few BF16 rounds, so the accepted binders differ run to run (<code>seed=42</code>: upstream <code>i_pTM 0.82</code>
+      vs <code>bc2-cuda 0.71</code>; <code>seed=7</code>: upstream <code>0.13</code> vs <code>bc2-cuda 0.65</code>).
+      One trajectory per seed says nothing about design quality in either direction; the per-stage timings above
+      reproduce to within 1% across both seeds.
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Single unchunked design step (<code>model_1_multimer_v3</code>, 1 recycle, <code>dropout=False</code>)</th>
+            <th class="num">Upstream step</th>
+            <th class="num"><code>bc2-cuda</code> step</th>
+            <th class="num">Speedup</th>
+            <th class="num">Upstream compile</th>
+            <th class="num"><code>bc2-cuda</code> compile</th>
+            <th class="num">Remat step</th>
+            <th class="num">Remat workspace</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="strong">179 aa &mdash; hPD-L1 (115) + binder 64</td>
+            <td class="num">2.531 s</td>
+            <td class="num">1.401 s</td>
+            <td class="num">1.81&times;</td>
+            <td class="num">43.41 s</td>
+            <td class="num">7.03 s <span class="fit-ratio">6.2&times;</span></td>
+            <td class="num">2.412 s</td>
+            <td class="num">0.86 GiB</td>
+          </tr>
+          <tr>
+            <td class="strong">457 aa &mdash; hIL-2R (387) + binder 70</td>
+            <td class="num">27.389 s</td>
+            <td class="num">11.456 s</td>
+            <td class="num">2.39&times;</td>
+            <td class="num">46.90 s</td>
+            <td class="num">7.61 s <span class="fit-ratio">6.2&times;</span></td>
+            <td class="num">17.311 s</td>
+            <td class="num">4.91 GiB</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Spark-specific behaviour</th>
+            <th>Measured</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="strong">Dynamic <code>keepBytes</code> vs legacy 4 GiB cap (IL-2R 457 aa, <code>dropout=True</code>, whole-step graph)</td>
+            <td>13.79 s/step (<code>0/48</code> blocks kept) &rarr; <strong>12.91 s/step</strong> (<code>14/48</code> kept, 36.9 GiB retained) at <code>|&Delta;Loss| = 0.00e+00</code>, <code>cos = 0.999887</code></td>
+            <td><span class="badge-pass">1.07&times;</span></td>
+          </tr>
+          <tr>
+            <td class="strong"><code>BC2_USE_CUEQ=1</code> on <code>sm_121</code></td>
+            <td>cuEquivariance 0.14 ships no verified GB10 FMHA CUBINs; explicit opt-in falls back to native <code>grad::flash</code> at <code>|&Delta;Loss| = 0.00e+00</code>, <code>cos = 0.999924</code></td>
+            <td><span class="badge-pass">CLEAN FALLBACK</span></td>
+          </tr>
+          <tr>
+            <td class="strong"><code>BC2_FAST_MPNN=1</code> redesign (64-residue binder)</td>
+            <td>3,330 ms &rarr; <strong>156 ms</strong> for 3 candidates; 3,427 ms &rarr; <strong>178 ms</strong> for 1 candidate; sequences bit-identical to upstream</td>
+            <td><span class="badge-pass">19&ndash;21&times;</span></td>
+          </tr>
+          <tr>
+            <td class="strong">Batched <code>B=4</code> vs <code>B=1</code> design</td>
+            <td>Does not reproduce <code>B=1</code> on this architecture: C&alpha; RMSD <code>0.29 &Aring;</code>, gradient <code>cos = 0.75</code> (batched <code>B=1</code> vs unbatched is exact). Run Spark campaigns at <code>B=1</code>.</td>
+            <td><span class="badge-warn">UNVALIDATED</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </article>
+
+  <!-- 08: QUICKSTART & DGX SPARK -->
   <article class="campaign" id="quickstart">
-    <p class="campaign-index">07 / Installation, CLI &amp; NVIDIA DGX Spark</p>
+    <p class="campaign-index">08 / Installation, CLI &amp; NVIDIA DGX Spark</p>
     <h2>Drop-in replacement CLI &amp; single-script DGX Spark deployment</h2>
     <p class="section-intro">
       <code>bc2-cuda</code> exposes the same flags and settings JSON files as upstream <code>bindcraft</code>, adds a
@@ -1896,14 +2064,14 @@ pip install -e third_party/BindCraft2
 pip install -e ".[cuda12,dev]"   # or ".[cuda13,dev]" for sm_120/sm_121
 
 export BINDCRAFT_WEIGHTS="$PWD/weights"
-python -m bindcraft.download_weights --dest "$BINDCRAFT_WEIGHTS/alphafold"
+bindcraft fetch-weights
 
 # Build multi-arch native extension + persistent cf-af2 binary
-BC2_BUILD_CF_AF2=1 bash scripts/build_ext.sh
+bash scripts/build_ext.sh --with-cf-af2
 
 # Verify &amp; run a drop-in campaign
 bc2-cuda selfcheck
-bc2-cuda run --settings third_party/BindCraft2/examples/pdl1_denovo.json</code></pre>
+bc2-cuda design third_party/BindCraft2/examples/pdl1_denovo.json</code></pre>
       </div>
 
       <div class="info-box">
@@ -1920,9 +2088,11 @@ summary = run_batched_campaign(
 
 # ---------------------------------------------------------
 # NVIDIA DGX Spark (aarch64 GB10 · 128 GB Unified Memory)
-# Builds sm_121 (auto sm_120 fallback), enables cudaMemAdvise,
-# runs pure C++/CUDA fused backup + full pytest gate:
-bash scripts/build_spark.sh</code></pre>
+# One script: submodules, uv-managed .venv, CUDA 13 deps,
+# weights, cf-af2 + _core for sm_121, then a GPU smoke test.
+bash scripts/build_spark.sh
+source scripts/activate_spark.sh
+bc2-cuda selfcheck</code></pre>
       </div>
     </div>
 

@@ -19,6 +19,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+from tests.benchmark_utils import format_gib, memory_mib
+
+
 AF2_WEIGHTS_DIR = REPO_ROOT / "weights" / "alphafold"
 IL2R_SETTINGS = REPO_ROOT / "third_party" / "BindCraft2" / "examples" / "il2_receptor.json"
 
@@ -29,14 +32,15 @@ def _cos_sim(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(af, bf) / max(float(np.linalg.norm(af) * np.linalg.norm(bf)), 1e-12))
 
 
-def _gpu_info() -> tuple[str, int, int, float]:
+def _gpu_info() -> tuple[str, int, int, float | None]:
     out = subprocess.check_output(
         ["nvidia-smi", "--query-gpu=name,compute_cap,memory.total", "--format=csv,noheader,nounits"],
         text=True,
     ).strip().splitlines()[0]
     name, cc, mem_mib = [x.strip() for x in out.split(",")]
     maj, min_ = (int(x) for x in cc.split(".")[:2])
-    return name, maj, min_, float(mem_mib) / 1024.0
+    total_mib = memory_mib(mem_mib)
+    return name, maj, min_, None if total_mib is None else total_mib / 1024.0
 
 
 def _build_il2r_context(binder_len: int = 70):
@@ -139,7 +143,7 @@ def _run_bench_mode(
             mem_stats = dict(_core.design_memory_stats())
             graph_stats = dict(_core.design_graph_stats())
 
-        peak_gib = poller.peak_mib / 1024.0
+        peak_gib = None if poller.peak_mib is None else round(poller.peak_mib / 1024.0, 3)
         release_design_workspace()
         return {
             "actual_L": actual_L,
@@ -147,7 +151,7 @@ def _run_bench_mode(
             "all_ms": [round(t, 2) for t in times],
             "loss": loss_ref,
             "grad": grad_ref,
-            "peak_nvml_gib": round(peak_gib, 3),
+            "peak_nvml_gib": peak_gib,
             "mem_stats": mem_stats,
             "graph_stats": graph_stats,
         }
@@ -173,7 +177,7 @@ def test_dynamic_keep_and_blackwell_cueq_gpu() -> None:
 
     (REPO_ROOT / "tmp").mkdir(exist_ok=True)
     gpu_name, cc_maj, cc_min, tot_gib = _gpu_info()
-    print(f"\n=== GPU: {gpu_name} (sm_{cc_maj}{cc_min}, {tot_gib:.1f} GiB) | Python: {sys.executable} ===", flush=True)
+    print(f"\n=== GPU: {gpu_name} (sm_{cc_maj}{cc_min}, {format_gib(tot_gib)}) | Python: {sys.executable} ===", flush=True)
 
     ctx = _build_il2r_context(binder_len=70)
     try:
@@ -192,13 +196,13 @@ def test_dynamic_keep_and_blackwell_cueq_gpu() -> None:
         print(
             f"  [#1 L={res_cap4['actual_L']} cap=4GiB] {res_cap4['warm_ms']:.1f} ms | kept={res_cap4['mem_stats']['kept_blocks']}/48 "
             f"graded={res_cap4['mem_stats']['graded_blocks']} keep={res_cap4['mem_stats']['keep_held_bytes']/(1024**3):.2f} GiB "
-            f"| NVML={res_cap4['peak_nvml_gib']:.2f} GiB | graphs={res_cap4['graph_stats']}",
+            f"| NVML={format_gib(res_cap4['peak_nvml_gib'])} | graphs={res_cap4['graph_stats']}",
             flush=True,
         )
         print(
             f"  [#1 L={res_dyn['actual_L']} dynamic ] {res_dyn['warm_ms']:.1f} ms | kept={res_dyn['mem_stats']['kept_blocks']}/48 "
             f"graded={res_dyn['mem_stats']['graded_blocks']} keep={res_dyn['mem_stats']['keep_held_bytes']/(1024**3):.2f} GiB "
-            f"| NVML={res_dyn['peak_nvml_gib']:.2f} GiB | speedup={sp_keep:.3f}x | |dLoss|={dl_keep:.2e} | cos={cos_keep:.6f} "
+            f"| NVML={format_gib(res_dyn['peak_nvml_gib'])} | speedup={sp_keep:.3f}x | |dLoss|={dl_keep:.2e} | cos={cos_keep:.6f} "
             f"| auto_cueq={res_dyn['mem_stats']['cueq_enabled']}",
             flush=True,
         )
@@ -209,7 +213,7 @@ def test_dynamic_keep_and_blackwell_cueq_gpu() -> None:
             )
             assert dl_keep < 1e-4, f"keep cap changed loss: {dl_keep:.3e}"
             assert cos_keep > 0.995, f"keep cap changed grad: cos={cos_keep:.6f}"
-        if tot_gib >= 64.0:
+        if tot_gib is not None and tot_gib >= 64.0:
             assert res_dyn["mem_stats"]["kept_blocks"] > res_cap4["mem_stats"]["kept_blocks"], (
                 "Expected dynamic keep budget to keep more full Evoformer blocks on >=64 GiB GPU"
             )
@@ -227,9 +231,22 @@ def test_dynamic_keep_and_blackwell_cueq_gpu() -> None:
             f"({sp_cueq:.3f}x) | cueq={res_cueq['mem_stats']['cueq_enabled']} sm120={res_cueq['mem_stats']['cueq_sm120']}",
             flush=True,
         )
-        assert res_cueq["mem_stats"]["cueq_enabled"] is True, "Expected explicit BC2_USE_CUEQ=1 to enable cuEquivariance"
-        if cc_maj == 12 and cc_min == 0:
-            assert res_cueq["mem_stats"]["cueq_sm120"] is True, "Expected native sm_120 cuEquivariance 0.14+ on Blackwell!"
+        # grad/cueq.cuh only wires sm_8x, sm_90 and desktop Blackwell sm_120. Other
+        # architectures (Grace-Blackwell GB10 sm_121) have no verified FMHA CUBINs, so
+        # explicit opt-in must fall back to native grad::flash rather than fail.
+        if cc_maj in (8, 9) or (cc_maj == 12 and cc_min == 0):
+            assert res_cueq["mem_stats"]["cueq_enabled"] is True, "Expected explicit BC2_USE_CUEQ=1 to enable cuEquivariance"
+            if cc_maj == 12 and cc_min == 0:
+                assert res_cueq["mem_stats"]["cueq_sm120"] is True, "Expected native sm_120 cuEquivariance 0.14+ on Blackwell!"
+        else:
+            assert res_cueq["mem_stats"]["cueq_enabled"] is False, (
+                f"cuEquivariance is not wired for sm_{cc_maj}{cc_min}; expected a clean grad::flash fallback"
+            )
+            dl_cueq = abs(res_cueq["loss"] - res_dyn["loss"])
+            cos_cueq = _cos_sim(res_cueq["grad"], res_dyn["grad"])
+            print(f"  [#2 fallback parity] |dLoss|={dl_cueq:.2e} | cos={cos_cueq:.6f}", flush=True)
+            assert dl_cueq < 1e-4, f"cuEq fallback changed loss: {dl_cueq:.3e}"
+            assert cos_cueq > 0.995, f"cuEq fallback changed grad: cos={cos_cueq:.6f}"
 
         # 3. Verify cuEquivariance 0.14.0 vs pure C++/CUDA numerical parity on folded oracle step_0120.npz
         #    (well-conditioned gradients without random-init clash noise).

@@ -6,6 +6,20 @@ Native C++/CUDA AlphaFold 2 acceleration for [BindCraft2](https://github.com/Pac
 
 `bc2-cuda` is a **drop-in, mathematically lossless** accelerator for BindCraft2 binder hallucination, ProteinMPNN sequence redesign, and multimer/monomer refolding across NVIDIA Ampere (`sm_80`), Ada (`sm_89`), Hopper (`sm_90`), Blackwell (`sm_120`), and Grace-Blackwell DGX Spark (`aarch64` / `sm_121`).
 
+![End-to-End 140-Round Binder Design Throughput & Stage Breakdown](docs/assets/campaign_throughput.png)
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    A["BindCraft2 JAX Controller<br/>Losses · Kabsch · Adam · B=1..8 logits"] --> B["Zero-Copy XLA FFI & Whole CUDA Graphs<br/>0 MB D2H · 56x less dispatch · device dropSeed"]
+    B --> C["Native C++/CUDA AF2 Trunk<br/>48-blk Evoformer + SM · Pre-packed BF16<br/>Fused resAdd+LN · Factored OPM · Submodule Remat"]
+    C --> D["FastProteinMPNN (vmap)<br/>19–27x faster · Bit-exact sequences"]
+    D --> E["Resident cf-af2 Refold Server<br/>Persistent FP16/FP8 · 3.6–4.4x faster"]
+```
+
 ---
 
 ## Key Capabilities
@@ -34,6 +48,8 @@ Native C++/CUDA AlphaFold 2 acceleration for [BindCraft2](https://github.com/Pac
 
 ### Unchunked Single-Step Latency & VRAM Scaling (A100-SXM4 80 GB)
 
+![Unchunked Single-Step Latency & Peak Memory Scaling (179 aa to 1,024 aa)](docs/assets/scaling_and_vram.png)
+
 | Complex Length (`L`) | Upstream Step | `bc2-cuda` Default Step | Speedup | Compile Speedup | Upstream NVML VRAM | `bc2-cuda` Remat NVML VRAM |
 |---:|---:|---:|---:|---:|---:|---:|
 | `179 aa` (Small) | 0.587 s | **0.425 s** | **1.38×** | 6.8× | 4.5 GiB | **2.3 GiB** (`-50%`) |
@@ -41,6 +57,14 @@ Native C++/CUDA AlphaFold 2 acceleration for [BindCraft2](https://github.com/Pac
 | `617 aa` (Large) | 9.023 s | **4.983 s** | **1.81×** | 7.8× | 36.5 GiB | **11.6 GiB** (`-68%`) |
 | `768 aa` (XL) | 13.862 s | **8.261 s** | **1.68×** | 8.8× | 37.0 GiB | **17.4 GiB** (`-53%`) |
 | `1,024 aa` (XXL) | OOM / >80 GiB | **22.40 s** (remat) | Fits unchunked | **9.66 s** compile | OOM | **29.9 GiB** (fits on 40 GB GPU) |
+
+### True Batched `B=1..8` Scaling, Dynamic `keepBytes`, Validation & Compile Speedups
+
+![Hopper & Blackwell Lossless Scaling: True Batched B=1..8 & Dynamic VRAM keepBytes](docs/assets/batching_and_keepbytes.png)
+
+![Validation Pipeline Speedup (cf-af2 + vmap MPNN) & Cold Compilation Elimination](docs/assets/refold_and_compile.png)
+
+*(All four figures above are reproducible from `python benchmarks/plot_readme_charts.py`.)*
 
 ### NVIDIA DGX Spark (GB10 `sm_121`, 128 GB Unified Memory)
 

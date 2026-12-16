@@ -415,12 +415,221 @@ def build_refold_and_compile() -> Path:
     return out
 
 
+def build_twitter_headliner() -> Path:
+    """16:9 (1600x900) high-impact social/X headliner card."""
+    fig = plt.figure(figsize=(16.0, 9.0), dpi=100)
+    fig.patch.set_facecolor(C_BG)
+
+    # Top accent bar
+    top_bar = fig.add_axes([0.0, 0.985, 1.0, 0.015])
+    top_bar.set_facecolor(C_BLUE)
+    top_bar.axis("off")
+
+    # Header text
+    fig.text(
+        0.032,
+        0.935,
+        "bindcraft2-cuda: Native C++/CUDA Acceleration for BindCraft2",
+        fontsize=24.5,
+        fontweight="bold",
+        color=C_INK,
+        ha="left",
+        va="center",
+    )
+    fig.text(
+        0.032,
+        0.888,
+        "Drop-in · Lossless FP32-residual gradients · Zero-copy XLA FFI · Whole-step CUDA Graphs (dropout=True) · 5 NVIDIA GPUs incl. DGX Spark",
+        fontsize=12.4,
+        color=C_MUTED,
+        ha="left",
+        va="center",
+    )
+
+    # 4 KPI Cards across top
+    kpis = [
+        ("2.23x", "End-to-End Throughput", "74.1 vs 33.3 traj/hr (H200 B=4)", C_TEAL),
+        ("8.71x", "MPNN + Refold Stage", "cf-af2 FP16 + vmap ProteinMPNN", C_BLUE),
+        ("-60%", "Unchunked Peak VRAM", "1,024 aa fits on 40 GB (29.9 GiB)", C_PURPLE),
+        ("18.5x", "Faster Cold Compile", "5.3 s vs 98.7 s at L=512", C_ORANGE),
+    ]
+    kx0 = 0.032
+    kw = 0.220
+    kgap = 0.0185
+    for idx, (val, title, sub, col) in enumerate(kpis):
+        x = kx0 + idx * (kw + kgap)
+        axk = fig.add_axes([x, 0.728, kw, 0.125])
+        axk.set_xlim(0, 1)
+        axk.set_ylim(0, 1)
+        axk.axis("off")
+        axk.add_patch(
+            FancyBboxPatch(
+                (0.01, 0.04),
+                0.98,
+                0.92,
+                boxstyle="round,pad=0.01,rounding_size=0.08",
+                facecolor=C_PANEL,
+                edgecolor=C_GRID,
+                linewidth=1.3,
+            )
+        )
+        axk.add_patch(
+            FancyBboxPatch(
+                (0.01, 0.87),
+                0.98,
+                0.09,
+                boxstyle="round,pad=0.0,rounding_size=0.04",
+                facecolor=col,
+                edgecolor="none",
+            )
+        )
+        axk.text(0.07, 0.62, val, fontsize=25.0, fontweight="bold", color=col, va="center", ha="left")
+        axk.text(0.07, 0.34, title, fontsize=11.0, fontweight="bold", color=C_INK, va="center", ha="left")
+        axk.text(0.07, 0.14, sub, fontsize=9.2, color=C_MUTED, va="center", ha="left")
+
+    # Panel A (Left): End-to-End 140-Round Campaign Throughput across 5 GPUs
+    ax1 = fig.add_axes([0.155, 0.185, 0.365, 0.475])
+    labels = [
+        "DGX Spark GB10\n(sm_121 · B=1)",
+        "A100 80 GB\n(sm_80 · B=1)",
+        "L40S 48 GB\n(sm_89 · B=1)",
+        "H200 NVL 141 GB\n(sm_90 · B=1)",
+        "H200 NVL 141 GB\n(sm_90 · B=4)",
+    ]
+    upstream = [6.9, 17.6, 21.0, 33.3, 33.3]
+    bc2 = [13.0, 37.3, 42.6, 65.3, 74.1]
+    speedups = ["1.89x", "2.12x", "2.03x", "1.96x", "2.23x"]
+    bar_cols = [C_BLUE, C_BLUE, C_BLUE, C_BLUE, C_TEAL]
+
+    y = np.arange(len(labels))
+    h = 0.35
+    ax1.barh(y - h / 2, upstream, height=h, color=C_REF_LT, label="Upstream BindCraft2")
+    ax1.barh(y + h / 2, bc2, height=h, color=bar_cols, label="bc2-cuda (B=1 / B=4)")
+
+    for i in range(len(labels)):
+        ax1.text(upstream[i] + 1.2, y[i] - h / 2, f"{upstream[i]:.1f}", va="center", ha="left", fontsize=9.8, color=C_MUTED)
+        ax1.text(bc2[i] + 1.2, y[i] + h / 2, f"{bc2[i]:.1f}", va="center", ha="left", fontsize=10.4, fontweight="bold", color=C_INK)
+        ax1.text(
+            bc2[i] + 11.5,
+            y[i] + h / 2,
+            speedups[i],
+            ha="left",
+            va="center",
+            fontsize=9.8,
+            fontweight="bold",
+            color="white",
+            bbox=dict(boxstyle="round,pad=0.28,rounding_size=0.35", facecolor=C_TEAL if i == 4 else C_BLUE, edgecolor="none"),
+        )
+
+    ax1.set_yticks(y)
+    ax1.set_yticklabels(labels, fontsize=10.5, fontweight="bold")
+    ax1.set_xlabel("Completed Trajectories / Hour  (paired 140-round pdl1_denovo, higher is better)", fontsize=10.0, color=C_MUTED, labelpad=8)
+    ax1.set_title("A. End-to-End 140-Round Campaign Throughput", fontsize=13.5, fontweight="bold", loc="left", pad=12)
+    ax1.set_xlim(0, 99)
+    _style_ax(ax1, "x")
+    ax1.legend(loc="lower right", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=9.8)
+
+    # Small note under Panel A for IL-2R
+    fig.text(
+        0.032,
+        0.092,
+        "IL-2R (457 aa, 140r):  RTX PRO 6000 2.14x (311s vs 666s)  ·  A100 1.85x (492s vs 912s)  ·  DGX Spark step 2.39x (11.5s vs 27.4s)",
+        fontsize=9.6,
+        fontweight="bold",
+        color=C_INK,
+    )
+
+    # Panel B (Right): Unchunked Peak Active Memory & Capacity (179 aa -> 1,024 aa)
+    ax2 = fig.add_axes([0.590, 0.185, 0.378, 0.475])
+    sz = ["179 aa\nSmall", "457 aa\nIL-2R", "617 aa\nLarge", "768 aa\nXL", "1,024 aa\nXXL"]
+    x2 = np.arange(len(sz))
+    w2 = 0.36
+    up_mem = [1.62, 9.76, 18.68, 28.91, 60.8]
+    rem_mem = [1.06, 5.41, 9.74, 14.70, 25.95]
+    drops = ["-35%", "-45%", "-48%", "-49%", "Fits 40 GB"]
+
+    ax2.bar(x2[:4] - w2 / 2, up_mem[:4], width=w2, color=C_REF_LT, label="Upstream BindCraft2 (JAX)")
+    ax2.bar(x2[4] - w2 / 2, up_mem[4], width=w2, facecolor="#FEE2E2", edgecolor=C_ORANGE, hatch="///", linewidth=1.5, label="Upstream OOM Crash")
+    ax2.bar(x2 + w2 / 2, rem_mem, width=w2, color=C_TEAL, label="bc2-cuda Remat (ws+JAX)")
+
+    for i in range(4):
+        ax2.text(x2[i] - w2 / 2, up_mem[i] + 1.0, f"{up_mem[i]:.1f}", ha="center", va="bottom", fontsize=9.2, color=C_MUTED)
+        ax2.text(x2[i] + w2 / 2, rem_mem[i] + 1.0, f"{rem_mem[i]:.1f}", ha="center", va="bottom", fontsize=9.6, fontweight="bold", color=C_TEAL)
+        ax2.text(
+            x2[i],
+            up_mem[i] + 6.2,
+            drops[i],
+            ha="center",
+            va="center",
+            fontsize=8.8,
+            fontweight="bold",
+            color="white",
+            bbox=dict(boxstyle="round,pad=0.25,rounding_size=0.35", facecolor=C_TEAL, edgecolor="none"),
+        )
+
+    ax2.text(x2[4] - w2 / 2, up_mem[4] + 1.4, "60.8 GiB\nOOM", ha="center", va="bottom", fontsize=9.4, fontweight="bold", color=C_ORANGE)
+    ax2.text(x2[4] + w2 / 2 + 0.03, rem_mem[4] + 1.2, "25.9", ha="center", va="bottom", fontsize=9.8, fontweight="bold", color=C_TEAL)
+    ax2.text(
+        x2[4] + w2 / 2 + 0.06,
+        rem_mem[4] + 8.8,
+        "Fits 40 GB",
+        ha="center",
+        va="center",
+        fontsize=8.6,
+        fontweight="bold",
+        color="white",
+        bbox=dict(boxstyle="round,pad=0.25,rounding_size=0.35", facecolor=C_PURPLE, edgecolor="none"),
+    )
+
+    ax2.axhline(40.0, color=C_ORANGE, linestyle="--", linewidth=1.6)
+    ax2.text(-0.42, 41.6, "40 GB GPU VRAM Envelope  (1,024 aa NVML peak: 29.9 GiB)", fontsize=9.5, fontweight="bold", color=C_ORANGE)
+
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(sz, fontsize=10.3, fontweight="bold")
+    ax2.set_ylabel("Peak Active GPU Memory (GiB, lower is better)", fontsize=10.0, color=C_MUTED)
+    ax2.set_title("B. Unchunked Memory & Capacity (A100 80 GB)", fontsize=13.5, fontweight="bold", loc="left", pad=12)
+    ax2.set_ylim(0, 72)
+    _style_ax(ax2, "y")
+    ax2.legend(loc="upper left", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=9.5)
+
+    # Footer strip
+    foot = fig.add_axes([0.0, 0.0, 1.0, 0.062])
+    foot.set_facecolor(C_PANEL)
+    foot.axis("off")
+    foot.axhline(1.0, color=C_GRID, linewidth=1.2)
+    foot.text(
+        0.032,
+        0.50,
+        "github.com/sanjyotshenoy/bindcraft2-cuda   ·   sanjyotshenoy.github.io/bindcraft2-cuda",
+        fontsize=10.6,
+        fontweight="bold",
+        color=C_BLUE,
+        va="center",
+        ha="left",
+    )
+    foot.text(
+        0.968,
+        0.50,
+        "Built on PacesaLab/BindCraft2 & sokrypton/colabfold-cuda  ·  FP32 dropout graph parity cos = 1.00000000",
+        fontsize=9.6,
+        color=C_MUTED,
+        va="center",
+        ha="right",
+    )
+
+    out = OUT_DIR / "twitter_headliner.png"
+    fig.savefig(out, dpi=150)  # 2400x1350 ultra-crisp 16:9 for X/Twitter
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
     paths = [
         build_campaign_throughput(),
         build_scaling_and_vram(),
         build_batching_and_keepbytes(),
         build_refold_and_compile(),
+        build_twitter_headliner(),
     ]
     for p in paths:
         print(f"Wrote {p.relative_to(REPO_ROOT)} ({p.stat().st_size / 1024:.1f} KiB)")

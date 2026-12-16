@@ -67,11 +67,26 @@ else()
   set(BC2_CUDART_TARGET CUDA::cudart)
 endif()
 
+if(TARGET CUDA::cuda_driver)
+  set(BC2_CUDA_DRIVER_TARGET CUDA::cuda_driver)
+else()
+  find_library(BC2_CUDA_DRIVER_LIB
+    NAMES cuda
+    HINTS
+      "${CUDAToolkit_LIBRARY_DIR}"
+      "${CUDAToolkit_LIBRARY_DIR}/stubs"
+      "${CUDAToolkit_TARGET_DIR}/lib/stubs"
+      "${CUDAToolkit_TARGET_DIR}/lib64/stubs"
+    REQUIRED
+  )
+  set(BC2_CUDA_DRIVER_TARGET "${BC2_CUDA_DRIVER_LIB}")
+endif()
+
 target_link_libraries(bc2_cuda_engine PUBLIC
   ${BC2_CUDART_TARGET}
   CUDA::cublas
   CUDA::cublasLt
-  CUDA::cuda_driver
+  ${BC2_CUDA_DRIVER_TARGET}
   ${CMAKE_DL_LIBS}
 )
 

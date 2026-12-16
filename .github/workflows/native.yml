@@ -77,11 +77,13 @@ jobs:
             -o /etc/yum.repos.d/cuda-rhel8.repo
           dnf -q install -y \
             "cuda-minimal-build-${v}" \
+            "cuda-driver-devel-${v}" \
             "cuda-nvtx-${v}" \
             "cuda-cccl-${v}" \
             "libcublas-devel-${v}"
           test -f "/usr/local/cuda-${{ matrix.cuda }}/include/nvtx3/nvToolsExt.h" || \
             find "/usr/local/cuda-${{ matrix.cuda }}" -name "nvToolsExt.h" | grep -q .
+          find "/usr/local/cuda-${{ matrix.cuda }}" -name "libcuda.so" | grep -q .
           /opt/python/cp312-cp312/bin/python -m pip install -q --no-cache-dir \
             "cmake>=3.24" "nanobind>=2.0" "jax>=0.11,<0.12" "jaxlib>=0.11,<0.12"
 
@@ -90,6 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/usr/local/cuda-${{ matrix.cuda }}/bin:/opt/python/cp312-cp312/bin:${PATH}"
+          export CUDAToolkit_ROOT="/usr/local/cuda-${{ matrix.cuda }}"
           export PYTHON_BIN="/opt/python/cp312-cp312/bin/python"
           export CMAKE_BIN="/opt/python/cp312-cp312/bin/cmake"
           export BC2_CUDA_ARCHS="${{ matrix.cuda_archs }}"

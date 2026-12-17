@@ -151,6 +151,39 @@ def release_design_workspace() -> int:
     return before
 
 
+def maybe_release_design_workspace(min_free_gib: float | None = None) -> int:
+    """Release transient design workspace before validation only when free VRAM is tight.
+
+    Controlled by `BC2_RELEASE_DESIGN_ON_VAL`:
+      - `auto` (default): release only when GPU free VRAM < `BC2_VAL_MIN_FREE_GIB` (default 6.0 GiB),
+        preserving captured whole-step CUDA graphs and VMM arenas across trajectories on GPUs with headroom.
+      - `1` / `always` / `true`: unconditionally release before validation.
+      - `0` / `never` / `false`: never release automatically.
+    """
+    mode = os.environ.get("BC2_RELEASE_DESIGN_ON_VAL", "auto").strip().lower()
+    if mode in ("0", "false", "no", "off", "never"):
+        return 0
+    if mode in ("1", "true", "yes", "on", "always"):
+        return release_design_workspace()
+
+    threshold_gib = (
+        float(min_free_gib)
+        if min_free_gib is not None
+        else float(os.environ.get("BC2_VAL_MIN_FREE_GIB", "6.0"))
+    )
+    threshold_bytes = int(max(0.0, threshold_gib) * (1024.0 ** 3))
+    try:
+        from bc2_cuda import _core
+
+        free_bytes, total_bytes = _core.cuda_mem_info()
+    except Exception:
+        return release_design_workspace()
+
+    if total_bytes > 0 and free_bytes >= threshold_bytes:
+        return 0
+    return release_design_workspace()
+
+
 def design_workspace_bytes() -> int:
     """Return approximate GPU bytes currently held by the transient design workspace."""
     try:
@@ -195,8 +228,6 @@ def pad_complex_aligned(
         return padded_prediction_complex(protein_complex, bucket_size, target_pad_length)
 
     design_name = design_chains[0]
-    align_step = max(1, min(int(bucket_size), int(os.environ.get("BC2_COMPLEX_ALIGN_STEP", "16"))))
-
     padded: dict[str, "Protein"] = {}
     fixed_total = 0
     for name, protein in protein_complex.items():
@@ -208,6 +239,17 @@ def pad_complex_aligned(
 
     design_protein = protein_complex[design_name]
     raw_total = fixed_total + len(design_protein)
+    env_step = os.environ.get("BC2_COMPLEX_ALIGN_STEP", "").strip()
+    if env_step:
+        align_step = max(1, min(int(bucket_size), int(env_step)))
+    elif int(bucket_size) <= 16:
+        align_step = max(1, int(bucket_size))
+    else:
+        # 16-aa complex alignment avoids costly L^3 over-padding across variable-length ranges
+        # (e.g. PD-L1 [60..100] pads 200->208 instead of 224, saving ~20% L^3 FLOPs; IL-2R 457->464)
+        # while our 3-stage XLA decomposition compiles each bucket in ~2s instead of ~25s.
+        align_step = min(int(bucket_size), 16)
+
     target_total = aligned_total_length(raw_total, align_step)
     padded_design_len = max(len(design_protein), target_total - fixed_total)
     padded[design_name] = design_protein.padded_to(padded_design_len)

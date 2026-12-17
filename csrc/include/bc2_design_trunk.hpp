@@ -52,4 +52,7 @@ DesignGraphStats design_graph_stats();
 // Returns current design workspace keep/remat/cuEquivariance telemetry.
 DesignMemoryStats design_memory_stats();
 
+// Returns current (free_bytes, total_bytes) from cudaMemGetInfo on the active GPU.
+void cuda_mem_info(size_t& free_bytes, size_t& total_bytes);
+
 }  // namespace bc2

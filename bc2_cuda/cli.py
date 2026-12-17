@@ -6,7 +6,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from bc2_cuda.runtime import configure_cuda_runtime, ensure_cueq_env, release_design_workspace
+from bc2_cuda.runtime import configure_cuda_runtime, ensure_cueq_env, maybe_release_design_workspace
 
 
 @contextmanager
@@ -23,6 +23,7 @@ def patch_bindcraft_cuda(use_bf16: bool = True, accelerate_design: bool = True):
     original_mpnn_cls = campaign.ProteinMPNNSequenceModel
     original_grad_stage = trajectory.run_gradient_design_stage
     original_redesign = campaign.redesign_and_validate_binders
+    original_len_bucket = campaign.campaign_length_bucket
 
     def _cuda_factory(*args, **kwargs):
         if kwargs.get("dropout", True) is False and kwargs.get("models") is None:
@@ -32,9 +33,19 @@ def patch_bindcraft_cuda(use_bf16: bool = True, accelerate_design: bool = True):
         return original_cls(*args, **kwargs)
 
     def _redesign_with_workspace_release(*args, **kwargs):
-        if os.environ.get("BC2_RELEASE_DESIGN_ON_VAL", "1") != "0":
-            release_design_workspace()
+        maybe_release_design_workspace()
         return original_redesign(*args, **kwargs)
+
+    def _cuda_campaign_length_bucket(settings: dict) -> int:
+        if settings.get("length_bucket_size") is not None:
+            return int(settings["length_bucket_size"])
+        # Fixed-length campaigns (e.g. binder_lengths=[64, 64] or [70, 70]) only need 8-aa
+        # Tensor-Core / sm_120 FMHA alignment (179->184, 457->464), cutting L^3 padding FLOPs
+        # without sacrificing graph reuse. Variable-length ranges keep 32-aa bucketing.
+        bl = settings.get("binder_lengths")
+        if isinstance(bl, (list, tuple)) and len(bl) == 2 and int(bl[0]) == int(bl[1]):
+            return 8
+        return int(original_len_bucket(settings))
 
     campaign.AlphaFoldDesignModel = _cuda_factory  # type: ignore[assignment]
     if os.environ.get("BC2_FAST_MPNN", "1") != "0":
@@ -42,6 +53,8 @@ def patch_bindcraft_cuda(use_bf16: bool = True, accelerate_design: bool = True):
     if os.environ.get("BC2_ASYNC_DESIGN_STAGE", "1") != "0":
         trajectory.run_gradient_design_stage = run_gradient_design_stage_async  # type: ignore[assignment]
     campaign.redesign_and_validate_binders = _redesign_with_workspace_release  # type: ignore[assignment]
+    if os.environ.get("BC2_COMPLEX_ALIGN", "1") != "0":
+        campaign.campaign_length_bucket = _cuda_campaign_length_bucket  # type: ignore[assignment]
     try:
         yield
     finally:
@@ -49,6 +62,7 @@ def patch_bindcraft_cuda(use_bf16: bool = True, accelerate_design: bool = True):
         campaign.ProteinMPNNSequenceModel = original_mpnn_cls
         trajectory.run_gradient_design_stage = original_grad_stage
         campaign.redesign_and_validate_binders = original_redesign
+        campaign.campaign_length_bucket = original_len_bucket
 
 
 # Backward-compatible alias for Phase 2 callers.

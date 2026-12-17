@@ -65,7 +65,7 @@ def test_complex_aligned_padding_cpu(monkeypatch) -> None:
     unpadded = pad_complex_aligned({"binder": _make_chain(64, True), "target": target}, bucket_size=1)
     assert len(unpadded["binder"]) + len(unpadded["target"]) == 194
 
-    # Variable-length binders [60..100] with target=130 align cleanly to multiples of 16.
+    # Variable-length binders [60..100] with target=130 align cleanly to multiples of 16 (avoids L^3 over-padding).
     totals = set()
     for blen in (60, 64, 70, 74, 80, 94, 100):
         padded = pad_complex_aligned({"binder": _make_chain(blen, True), "target": target}, bucket_size=32)
@@ -74,9 +74,15 @@ def test_complex_aligned_padding_cpu(monkeypatch) -> None:
         assert tot >= blen + 130
         assert tot - (blen + 130) < 16
         totals.add(tot)
-    # 74 + 130 = 204 -> 208 (vs upstream binder-only 96 + 130 = 226)
-    p74 = pad_complex_aligned({"binder": _make_chain(74, True), "target": target}, bucket_size=32)
-    assert len(p74["binder"]) + len(p74["target"]) == 208
+    assert len(totals) <= 4, f"Expected <=4 buckets for [60..100], got {sorted(totals)}"
+
+    # Fixed-length alignment (bucket_size=8): 115 + 64 = 179 -> 184 (8-aligned for Tensor Cores / sm_120 FMHA)
+    p_fixed = pad_complex_aligned({"binder": _make_chain(64, True), "target": _make_chain(115, False)}, bucket_size=8)
+    assert len(p_fixed["binder"]) + len(p_fixed["target"]) == 184
+
+    # Large complexes (>256 aa) use 16-aa alignment even with bucket_size=32: 387 + 70 = 457 -> 464.
+    p_large = pad_complex_aligned({"binder": _make_chain(70, True), "target": _make_chain(387, False)}, bucket_size=32)
+    assert len(p_large["binder"]) + len(p_large["target"]) == 464
 
 
 def test_async_gradient_stage_exact_parity_cpu() -> None:

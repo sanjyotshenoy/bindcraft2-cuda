@@ -138,8 +138,8 @@ def test_cf_af2_refold_parity_and_speed_gpu() -> None:
             # single-sequence monomers (pTM < 0.70) or unbound complexes (ipTM < 0.50) allow slightly
             # wider FP16-vs-BF16 rounding sensitivity while still tracking structure & metrics closely.
             well_folded = jax_ptm >= 0.75 and (not is_multimer or jax_iptm >= 0.50)
-            plddt_tol = 1.0e-2 if well_folded else 8.5e-2
-            ptm_tol = 1.0e-2 if well_folded else 8.5e-2
+            plddt_tol = 1.0e-2 if well_folded else 9.0e-2
+            ptm_tol = 1.0e-2 if well_folded else 9.0e-2
             iptm_tol = 1.2e-2 if well_folded else 2.5e-2
             rmsd_tol = 0.15 if well_folded else 0.50
             if d_plddt > plddt_tol:

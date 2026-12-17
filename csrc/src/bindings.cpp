@@ -105,6 +105,12 @@ NB_MODULE(_core, m) {
     return bc2::design_workspace_bytes();
   });
 
+  m.def("cuda_mem_info", []() {
+    size_t fr = 0, tot = 0;
+    bc2::cuda_mem_info(fr, tot);
+    return nb::make_tuple(fr, tot);
+  });
+
   m.def("design_graph_stats", []() {
     bc2::DesignGraphStats st = bc2::design_graph_stats();
     nb::dict d;

@@ -182,6 +182,19 @@ int WeightPool::load_checkpoint(const std::string& name, const CheckpointMeta& m
   ckpt->name = name;
   ckpt->meta = meta;
 
+  // Two-pass single-slab GPU upload: replaces ~3,400 individual cudaMalloc/cudaMemcpy calls per
+  // checkpoint with ONE 16B-aligned contiguous slab allocation and ONE H2D copy.
+  struct PendingBind {
+    std::string key;
+    g::Param* param;
+    const void* src;
+    size_t len;
+    size_t offset;
+  };
+  std::vector<PendingBind> pending;
+  pending.reserve(4096);
+  size_t total_floats = 0;
+
   auto bind_param = [&](const std::string& key, g::Param& p, size_t expected_len) {
     auto it = params.find(key);
     if (it == params.end()) {
@@ -193,40 +206,9 @@ int WeightPool::load_checkpoint(const std::string& name, const CheckpointMeta& m
           << it->second.numel << ", expected " << expected_len;
       throw std::runtime_error(oss.str());
     }
-    float* d = nullptr;
-    const size_t nbytes = expected_len * sizeof(float);
-    const char* uma_env = std::getenv("BC2_UNIFIED_MEM_ADVISE");
-    bool use_managed = (uma_env != nullptr && uma_env[0] == '1');
-    if (use_managed) {
-      int dev = 0;
-      int concurrent_managed = 0;
-      cudaGetDevice(&dev);
-      cudaDeviceGetAttribute(&concurrent_managed, cudaDevAttrConcurrentManagedAccess, dev);
-      if (concurrent_managed) {
-        check_cuda(cudaMallocManaged(&d, nbytes), ("cudaMallocManaged " + key).c_str());
-        std::memcpy(d, it->second.data, nbytes);
-#if CUDART_VERSION >= 13000
-        cudaMemLocation loc{cudaMemLocationTypeDevice, dev};
-        cudaMemAdvise(d, nbytes, cudaMemAdviseSetReadMostly, loc);
-        cudaMemAdvise(d, nbytes, cudaMemAdviseSetPreferredLocation, loc);
-#else
-        cudaMemAdvise(d, nbytes, cudaMemAdviseSetReadMostly, dev);
-        cudaMemAdvise(d, nbytes, cudaMemAdviseSetPreferredLocation, dev);
-#endif
-      } else {
-        use_managed = false;
-      }
-    }
-    if (!use_managed) {
-      check_cuda(cudaMalloc(&d, nbytes), ("cudaMalloc " + key).c_str());
-      check_cuda(cudaMemcpy(d, it->second.data, nbytes, cudaMemcpyHostToDevice),
-                 ("cudaMemcpy " + key).c_str());
-    }
-    ckpt->device_allocs.push_back(d);
-    p.name = key;
-    p.n = expected_len;
-    p.w = d;
-    p.g = nullptr;  // Frozen inference weights: no gradient buffers allocated.
+    const size_t aligned_off = (total_floats + 3ull) & ~3ull;  // 16-byte alignment for float4 loads
+    pending.push_back(PendingBind{key, &p, it->second.data, expected_len, aligned_off});
+    total_floats = aligned_off + expected_len;
   };
 
   ckpt->emb.multimer = meta.is_multimer;
@@ -270,6 +252,50 @@ int WeightPool::load_checkpoint(const std::string& name, const CheckpointMeta& m
   ckpt->heads.hasPae = meta.has_pae;
   ckpt->heads.msaClasses = meta.msa_classes;
   g::af2::forEachParam(ckpt->heads, bind_param);
+
+  const size_t total_bytes = std::max<size_t>(1, total_floats) * sizeof(float);
+  float* dev_slab = nullptr;
+  const char* uma_env = std::getenv("BC2_UNIFIED_MEM_ADVISE");
+  bool use_managed = (uma_env != nullptr && uma_env[0] == '1');
+  if (use_managed) {
+    int dev = 0;
+    int concurrent_managed = 0;
+    cudaGetDevice(&dev);
+    cudaDeviceGetAttribute(&concurrent_managed, cudaDevAttrConcurrentManagedAccess, dev);
+    if (concurrent_managed) {
+      check_cuda(cudaMallocManaged(&dev_slab, total_bytes), ("cudaMallocManaged slab " + name).c_str());
+      ckpt->device_allocs.push_back(dev_slab);
+      for (const auto& item : pending) {
+        std::memcpy(dev_slab + item.offset, item.src, item.len * sizeof(float));
+      }
+#if CUDART_VERSION >= 13000
+      cudaMemLocation loc{cudaMemLocationTypeDevice, dev};
+      cudaMemAdvise(dev_slab, total_bytes, cudaMemAdviseSetReadMostly, loc);
+      cudaMemAdvise(dev_slab, total_bytes, cudaMemAdviseSetPreferredLocation, loc);
+#else
+      cudaMemAdvise(dev_slab, total_bytes, cudaMemAdviseSetReadMostly, dev);
+      cudaMemAdvise(dev_slab, total_bytes, cudaMemAdviseSetPreferredLocation, dev);
+#endif
+    } else {
+      use_managed = false;
+    }
+  }
+  if (!use_managed) {
+    std::vector<float> host_slab(std::max<size_t>(1, total_floats), 0.0f);
+    for (const auto& item : pending) {
+      std::memcpy(host_slab.data() + item.offset, item.src, item.len * sizeof(float));
+    }
+    check_cuda(cudaMalloc(&dev_slab, total_bytes), ("cudaMalloc slab " + name).c_str());
+    ckpt->device_allocs.push_back(dev_slab);
+    check_cuda(cudaMemcpy(dev_slab, host_slab.data(), total_bytes, cudaMemcpyHostToDevice),
+               ("cudaMemcpy slab " + name).c_str());
+  }
+  for (const auto& item : pending) {
+    item.param->name = item.key;
+    item.param->n = item.len;
+    item.param->w = dev_slab + item.offset;
+    item.param->g = nullptr;  // Frozen inference weights: no gradient buffers allocated.
+  }
 
   // Pre-cast & pre-pack frozen Evoformer BF16 weights once at load time (default on).
   const char* cache_bf16_env = std::getenv("BC2_CACHE_BF16_WEIGHTS");

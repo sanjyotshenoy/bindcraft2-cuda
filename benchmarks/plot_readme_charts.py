@@ -623,12 +623,94 @@ def build_twitter_headliner() -> Path:
     return out
 
 
+def build_v03_rtx6k_comparison() -> Path:
+    """Two-panel v0.3.0 RTX PRO 6000 Blackwell (96 GB, CUDA 13) 4-row campaign comparison."""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.1), gridspec_kw={"width_ratios": [1.22, 1.0]})
+    fig.subplots_adjust(left=0.175, right=0.975, top=0.80, bottom=0.16, wspace=0.30)
+
+    fig.suptitle(
+        "v0.3.0 Lossless Optimization Leap on RTX PRO 6000 Blackwell (96 GB · CUDA 13)",
+        fontsize=13.2,
+        fontweight="bold",
+        x=0.02,
+        ha="left",
+        y=0.955,
+    )
+    fig.text(
+        0.02,
+        0.892,
+        "Paired 140-round end-to-end campaigns (empty cache, zero early exits, seed 42, lossless FP32 residuals) — v0.2.0 vs v0.3.0 vs TurboCraft2 v1.1.1",
+        fontsize=9.0,
+        color=C_MUTED,
+    )
+
+    rows = [
+        "IL-2R Fixed\n(457 aa · 2t · sc=2)",
+        "PD-L1 Varlen\n([60,100] · 4t · sc=2)",
+        "PD-L1 Fixed 4t\n(179 aa · sc=2 · B=4)",
+        "PD-L1 Fixed 4t\n(179 aa · sc=2 · B=1)",
+        "PD-L1 Fixed\n(179 aa · 3t · sc=10)",
+    ]
+    v02_wall = [592.7, 382.3, 275.3, 275.3, 213.4]
+    tc2_wall = [423.9, 220.2, 159.0, 159.0, 145.6]
+    v03_wall = [445.5, 238.0, 157.9, 145.3, 127.7]
+    speedups = ["1.33x", "1.61x", "1.74x", "1.90x", "1.67x"]
+
+    y = np.arange(len(rows))
+    h = 0.26
+    ax1.barh(y - h, v02_wall, height=h, color=C_REF_LT, label="bc2-cuda v0.2.0")
+    ax1.barh(y, tc2_wall, height=h, color=C_ORANGE, alpha=0.82, label="TurboCraft2 v1.1.1 (BF16 res)")
+    ax1.barh(y + h, v03_wall, height=h, color=C_TEAL, label="bc2-cuda v0.3.0 (FP32 res)")
+
+    for i in range(len(rows)):
+        ax1.text(v02_wall[i] + 7, y[i] - h, f"{v02_wall[i]:.1f}s", va="center", ha="left", fontsize=7.9, color=C_MUTED)
+        ax1.text(tc2_wall[i] + 7, y[i], f"{tc2_wall[i]:.1f}s", va="center", ha="left", fontsize=7.9, color=C_ORANGE)
+        ax1.text(v03_wall[i] + 7, y[i] + h, f"{v03_wall[i]:.1f}s", va="center", ha="left", fontsize=8.3, fontweight="bold", color=C_INK)
+        _badge(ax1, max(v02_wall[i], tc2_wall[i], v03_wall[i]) + 62, y[i] + h, f"{speedups[i]} vs v0.2", C_TEAL)
+
+    ax1.set_yticks(y)
+    ax1.set_yticklabels(rows, fontsize=8.5, fontweight="bold")
+    ax1.set_xlabel("Total Campaign Wall Time (seconds, lower is better)", fontsize=9.0, color=C_MUTED)
+    ax1.set_title("A. Total Wall Time (Cold Compile + All Trajectories + Refold)", fontsize=10.3, fontweight="bold", loc="left", pad=10)
+    ax1.set_xlim(0, 790)
+    _style_ax(ax1, "x")
+    ax1.legend(loc="upper right", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=8.2)
+
+    # Panel B: Peak NVML VRAM reduction (v0.2.0 -> v0.3.0)
+    v02_vram = [69.89, 36.99, 61.63, 61.63, 28.28]
+    v03_vram = [33.11, 13.68, 17.98, 12.38, 12.38]
+    drops = ["-53%", "-63%", "-71%", "-80%", "-56%"]
+
+    h2 = 0.34
+    ax2.barh(y - h2 / 2, v02_vram, height=h2, color=C_REF_LT, label="bc2-cuda v0.2.0")
+    ax2.barh(y + h2 / 2, v03_vram, height=h2, color=C_BLUE, label="bc2-cuda v0.3.0")
+
+    for i in range(len(rows)):
+        ax2.text(v02_vram[i] + 1.0, y[i] - h2 / 2, f"{v02_vram[i]:.1f}", va="center", ha="left", fontsize=8.0, color=C_MUTED)
+        ax2.text(v03_vram[i] + 1.0, y[i] + h2 / 2, f"{v03_vram[i]:.1f} GiB", va="center", ha="left", fontsize=8.2, fontweight="bold", color=C_INK)
+        _badge(ax2, max(v02_vram[i], v03_vram[i]) + 10.5, y[i] + h2 / 2, drops[i], C_PURPLE)
+
+    ax2.set_yticks(y)
+    ax2.set_yticklabels([""] * len(rows))
+    ax2.set_xlabel("Peak NVML GPU Memory (GiB, lower is better)", fontsize=9.0, color=C_MUTED)
+    ax2.set_title("B. Peak Campaign VRAM Reduction (v0.2.0 -> v0.3.0)", fontsize=10.3, fontweight="bold", loc="left", pad=10)
+    ax2.set_xlim(0, 96)
+    _style_ax(ax2, "x")
+    ax2.legend(loc="upper right", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=8.2)
+
+    out = OUT_DIR / "v03_rtx6k_comparison.png"
+    fig.savefig(out, dpi=200)
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
     paths = [
         build_campaign_throughput(),
         build_scaling_and_vram(),
         build_batching_and_keepbytes(),
         build_refold_and_compile(),
+        build_v03_rtx6k_comparison(),
         build_twitter_headliner(),
     ]
     for p in paths:

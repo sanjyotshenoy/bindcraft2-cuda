@@ -103,13 +103,21 @@ size_t resolve_keep_budget(const g::af2::Stack& stack, int L, bool sub_remat, si
   const size_t reserve = estimate_working_set_bytes(L, false, B) + extra_cushion;
   if (avail <= reserve) return 0;
   const size_t headroom = avail - reserve;
-  size_t cap = high_vram ? std::min((tot * 65) / 100, (size_t)64 << 30) : ((size_t)12 << 30);
+
+  // Default lean Pareto budget: avoids hoarding 28-70 GiB for marginal whole-block saves while
+  // still funding graded attention-output keep (highest ms saved per GiB). Users can opt into
+  // legacy aggressive 65% VRAM retention via BC2_MAX_KEEP=1 or explicit BC2_KEEP_CAP_GIB=<N>.
+  const bool max_keep = env_flag_enabled("BC2_MAX_KEEP", false);
+  const size_t default_lean_cap = (high_vram && L > 320) ? ((size_t)7 << 30) : ((size_t)4 << 30);
+  size_t cap = max_keep
+      ? (high_vram ? std::min((tot * 65) / 100, (size_t)64 << 30) : ((size_t)12 << 30))
+      : default_lean_cap;
   if (const char* cap_env = std::getenv("BC2_KEEP_CAP_GIB")) {
     char* end = nullptr;
     unsigned long long gib = std::strtoull(cap_env, &end, 10);
     if (end && end != cap_env) cap = (size_t)gib << 30;
   }
-  const size_t scaled = high_vram ? ((headroom * 3) / 4) : (headroom / 2);
+  const size_t scaled = max_keep ? (high_vram ? ((headroom * 3) / 4) : (headroom / 2)) : (headroom / 2);
   return std::min(scaled, cap);
 }
 
@@ -134,7 +142,7 @@ struct GraphKey {
   bool bf16_res = false;
   bool bf16_carry = false;
   bool sub_remat = false;
-  bool use_cueq = false;
+  int cueq_mode = 0;
   bool factored_opm = true;
   bool deterministic = false;
   size_t ckpt_stride = 1;
@@ -144,7 +152,7 @@ struct GraphKey {
            num_recycle == o.num_recycle && use_bf16 == o.use_bf16 &&
            mask_template_interchain == o.mask_template_interchain && dropout == o.dropout &&
            bf16_res == o.bf16_res && bf16_carry == o.bf16_carry && sub_remat == o.sub_remat &&
-           use_cueq == o.use_cueq && factored_opm == o.factored_opm && deterministic == o.deterministic &&
+           cueq_mode == o.cueq_mode && factored_opm == o.factored_opm && deterministic == o.deterministic &&
            ckpt_stride == o.ckpt_stride;
   }
 };
@@ -161,8 +169,8 @@ struct GraphKeyHash {
     h = g::af2::mix64(h ^ ((uint64_t)k.ckpt_stride << 6));
     uint64_t flags = (k.use_bf16 ? 1u : 0u) | (k.mask_template_interchain ? 2u : 0u) |
                      (k.bf16_res ? 4u : 0u) | (k.bf16_carry ? 8u : 0u) | (k.sub_remat ? 16u : 0u) |
-                     (k.use_cueq ? 32u : 0u) | (k.factored_opm ? 64u : 0u) | (k.dropout ? 128u : 0u) |
-                     (k.deterministic ? 256u : 0u);
+                     ((uint64_t)(k.cueq_mode & 3) << 5) | (k.factored_opm ? 128u : 0u) |
+                     (k.dropout ? 256u : 0u) | (k.deterministic ? 512u : 0u);
     return (size_t)g::af2::mix64(h ^ flags);
   }
 };
@@ -1202,11 +1210,11 @@ ffi::Error bc2_design_fwd_common_locked(
   if (stream != nullptr) cudaStreamIsCapturing(stream, &cap_st);
   const bool can_whole_graph = whole_graph_opt && rp.use_staging && (cap_st == cudaStreamCaptureStatusNone);
 
-  const bool use_cueq_now = g::cueq::enabled();
+  const int cueq_mode_now = g::cueq::activeModeFor(L, det_mode);
   const char* fopm_env = std::getenv("BC2_FACTORED_OPM");
   const bool factored_opm_now = !(fopm_env && fopm_env[0] == '0' && fopm_env[1] == '\0');
   const GraphKey gkey{model_id, B, L, N, Teff, RFeff, num_recycle, use_bf16, mask_template_interchain,
-                      dropout, bf16_res, bf16_carry, sub_remat, use_cueq_now, factored_opm_now, det_mode, ckpt_stride};
+                      dropout, bf16_res, bf16_carry, sub_remat, cueq_mode_now, factored_opm_now, det_mode, ckpt_stride};
   CachedGraphPair& gpair = tape.graphs[gkey];
 
   auto copy_inputs_to_staging = [&]() {
@@ -2025,6 +2033,12 @@ DesignMemoryStats design_memory_stats() {
   st.cueq_enabled = g::cueq::enabled();
   st.cueq_sm120 = g::cueq::sm120Ready();
   return st;
+}
+
+void cuda_mem_info(size_t& free_bytes, size_t& total_bytes) {
+  free_bytes = 0;
+  total_bytes = 0;
+  (void)cudaMemGetInfo(&free_bytes, &total_bytes);
 }
 
 void* get_design_fwd_ffi_handler() {

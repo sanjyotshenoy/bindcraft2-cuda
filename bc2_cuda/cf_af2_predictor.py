@@ -8,6 +8,7 @@ with `.raw` output (zero PDB/JSON formatting overhead).
 from __future__ import annotations
 
 import atexit
+from concurrent.futures import Future, ThreadPoolExecutor
 import glob
 import os
 import shutil
@@ -151,8 +152,10 @@ class CfAf2ServerManager:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._registered: dict[str, Path] = {}  # model_name -> weights_dir
-        self._serving: dict[str, Path] = {}     # model_name -> serve_dir
+        self._registered: dict[str, Path] = {}        # model_name -> weights_dir
+        self._pending_exports: dict[str, Future[Path]] = {}
+        self._export_pool: ThreadPoolExecutor | None = None
+        self._serving: dict[str, Path] = {}           # model_name -> serve_dir
         self._proc: subprocess.Popen[bytes] | None = None
         self._work_root: Path | None = None
         self._log_file = None
@@ -160,13 +163,40 @@ class CfAf2ServerManager:
         self._atom37_mask_table: np.ndarray | None = None
 
     def register_models(self, params_dir: str, model_names: tuple[str, ...]) -> None:
-        """Export/cache DeepMind `.npz` weights on CPU and register models for the resident server."""
+        """Schedule parallel background CPU export/cache of DeepMind `.npz` weights for `cf-af2`.
+
+        Non-blocking by default so empty-cache weight export overlaps completely with Trajectory 1
+        design steps; `_await_exports_locked()` joins all futures before launching `cf-af2`.
+        """
+        async_export = os.environ.get("BC2_CF_AF2_ASYNC_EXPORT", "1") != "0"
         with self._lock:
-            for name in model_names:
-                if name not in self._registered:
+            to_export = list(
+                dict.fromkeys(
+                    n for n in model_names if n not in self._registered and n not in self._pending_exports
+                )
+            )
+            if not to_export:
+                return
+            if not async_export:
+                for name in to_export:
                     self._registered[name] = ensure_cf_af2_weights(params_dir, name)
+                return
+            if self._export_pool is None:
+                self._export_pool = ThreadPoolExecutor(max_workers=min(4, max(1, len(to_export))), thread_name_prefix="cf_af2_exp")
+            for name in to_export:
+                self._pending_exports[name] = self._export_pool.submit(ensure_cf_af2_weights, params_dir, name)
+
+    def _await_exports_locked(self) -> None:
+        if not self._pending_exports:
+            return
+        for name in list(self._pending_exports):
+            fut = self._pending_exports[name]
+            path = fut.result()
+            self._registered[name] = path
+            del self._pending_exports[name]
 
     def _start_locked(self) -> None:
+        self._await_exports_locked()
         cf_bin = find_cf_af2_binary()
         if cf_bin is None:
             raise FileNotFoundError("cf-af2 binary not found; build third_party/colabfold-cuda/cf-af2 first")
@@ -216,6 +246,7 @@ class CfAf2ServerManager:
         )
 
     def _ensure_running_locked(self, model_name: str) -> Path:
+        self._await_exports_locked()
         need_start = (
             self._proc is None
             or self._proc.poll() is not None

@@ -8,6 +8,7 @@ Implements BindCraft2's ProteinPredictor protocol (predict(...)) using:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from typing import Callable
 
@@ -51,7 +52,7 @@ from bindcraft.protein import (
 )
 
 from bc2_cuda.cf_af2_predictor import cf_af2_enabled, get_cf_af2_manager
-from bc2_cuda.runtime import release_design_workspace
+from bc2_cuda.runtime import maybe_release_design_workspace
 from bc2_cuda.weights import LoadedCheckpoint, load_af2_checkpoint_params, residue_geometry_tables
 
 
@@ -75,11 +76,10 @@ def _ensure_ffi_registered() -> None:
         _core.set_residue_tables(residue_geometry_tables())
 
 
-def _load_into_pool(params_dir: str, model_name: str) -> tuple[int, LoadedCheckpoint]:
+def _upload_checkpoint_to_pool(model_name: str, ckpt: LoadedCheckpoint) -> tuple[int, LoadedCheckpoint]:
     from bc2_cuda import _core
 
     _ensure_ffi_registered()
-    ckpt = load_af2_checkpoint_params(params_dir, model_name)
     if _core.has_model(model_name):
         return _core.get_model_id(model_name), ckpt
 
@@ -100,6 +100,29 @@ def _load_into_pool(params_dir: str, model_name: str) -> tuple[int, LoadedCheckp
 
     model_id = _core.load_checkpoint(model_name, meta, ckpt.params)
     return model_id, ckpt
+
+
+def _load_into_pool(params_dir: str, model_name: str) -> tuple[int, LoadedCheckpoint]:
+    ckpt = load_af2_checkpoint_params(params_dir, model_name)
+    return _upload_checkpoint_to_pool(model_name, ckpt)
+
+
+def _load_many_into_pool(params_dir: str, model_names: tuple[str, ...]) -> dict[str, tuple[int, LoadedCheckpoint]]:
+    """Decompress & transform `.npz` checkpoints in parallel on CPU, then upload each to GPU."""
+    from bc2_cuda import _core
+
+    _ensure_ffi_registered()
+    if len(model_names) <= 1:
+        return {m: _load_into_pool(params_dir, m) for m in model_names}
+
+    with ThreadPoolExecutor(max_workers=min(5, len(model_names)), thread_name_prefix="af2_npz") as pool:
+        futs = [(m, pool.submit(load_af2_checkpoint_params, params_dir, m)) for m in model_names]
+        loaded = [(m, fut.result()) for m, fut in futs]
+
+    out: dict[str, tuple[int, LoadedCheckpoint]] = {}
+    for m, ckpt in loaded:
+        out[m] = _upload_checkpoint_to_pool(m, ckpt)
+    return out
 
 
 def _template_1d_features(
@@ -213,15 +236,18 @@ class BC2ValPredictor(ProteinPredictor):
             self.model_families[model_name] = alphafold_model_family(model_name)
 
         if self._use_cf_af2:
-            # Export/cache DeepMind float32 weights for cf-af2 on CPU; do not duplicate them in _core VRAM.
+            # Schedule background CPU export/cache of DeepMind float32 weights for cf-af2;
+            # do not duplicate them in _core VRAM.
             get_cf_af2_manager().register_models(self.data_dir, self.presets)
         else:
-            for model_name in self.presets:
-                mid, ckpt = _load_into_pool(self.data_dir, model_name)
+            for model_name, (mid, ckpt) in _load_many_into_pool(self.data_dir, self.presets).items():
                 self.model_ids[model_name] = mid
                 self.checkpoints[model_name] = ckpt
 
         self._jit_cache: dict[tuple, Callable] = {}
+        self._fwd_prep_cache: dict[tuple, Callable] = {}
+        self._fwd_op_cache: dict[tuple, Callable] = {}
+        self._fwd_post_cache: dict[int, Callable] = {}
         self._metrics_jit_cache: dict[int, Callable] = {}
 
     def _ensure_core_model_loaded(self, model_name: str) -> tuple[int, LoadedCheckpoint]:
@@ -246,8 +272,18 @@ class BC2ValPredictor(ProteinPredictor):
         pae_breaks = jnp.asarray(_PAE_BREAKS_NP, dtype=jnp.float32)
 
         @jax.jit
-        def _run_metrics(plddt_logits: Array, pae_logits: Array, seq_mask: Array, interface_asym_id: Array):
-            return alphafold_prediction_metrics(
+        def _run_metrics_and_align(
+            plddt_logits: Array,
+            pae_logits: Array,
+            seq_mask: Array,
+            interface_asym_id: Array,
+            pos37: Array,
+            mask37: Array,
+            atoms: Array,
+            atom_mask: Array,
+            flags: Array,
+        ):
+            metrics = alphafold_prediction_metrics(
                 {
                     "predicted_lddt": {"logits": plddt_logits},
                     "predicted_aligned_error": {"logits": pae_logits, "breaks": pae_breaks},
@@ -255,9 +291,11 @@ class BC2ValPredictor(ProteinPredictor):
                 seq_mask,
                 interface_asym_id,
             )
+            aligned = align_prediction_to_target_template(pos37, mask37, atoms, atom_mask, flags)
+            return aligned, metrics
 
-        self._metrics_jit_cache[bucket_length] = _run_metrics
-        return _run_metrics
+        self._metrics_jit_cache[bucket_length] = _run_metrics_and_align
+        return _run_metrics_and_align
 
     def _model_has_templates(self, model_name: str) -> bool:
         if "multimer" in model_name:
@@ -284,113 +322,143 @@ class BC2ValPredictor(ProteinPredictor):
         return True
 
     def _compiled_forward(self, model_name: str, padded_length: int) -> Callable:
+        """Model-independent 3-stage forward predictor (1 prep + 1 post XLA compile per length across all 5 models)."""
         model_id, ckpt = self._ensure_core_model_loaded(model_name)
-        cache_key = (
-            model_id,
-            padded_length,
-            self.num_recycle,
-            self.use_bf16,
-            self.target_flexibility,
-            self.cyclic_offset_mode,
-        )
-        fn = self._jit_cache.get(cache_key)
-        if fn is not None:
-            return fn
-
         is_multimer = ckpt.is_multimer
         has_templates = ckpt.has_templates
-        pae_breaks = jnp.asarray(_PAE_BREAKS_NP, dtype=jnp.float32)
         L = padded_length
 
-        ffi_fn = jax.ffi.ffi_call(
-            "bc2_af2_forward",
-            (
-                jax.ShapeDtypeStruct((L, 37, 3), jnp.float32),
-                jax.ShapeDtypeStruct((L, 37), jnp.float32),
-                jax.ShapeDtypeStruct((L, 50), jnp.float32),
-                jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
-                jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
-                jax.ShapeDtypeStruct((L, 37), jnp.float32),
-            ),
-            vmap_method="sequential",
-        )
+        prep_key = (is_multimer, has_templates, L, self.target_flexibility, self.cyclic_offset_mode)
+        prep_fn = self._fwd_prep_cache.get(prep_key)
+        if prep_fn is None:
+            aa_bias = self.amino_acid_bias
+            cyclic_mode = self.cyclic_offset_mode
+            target_flex = self.target_flexibility
 
-        def _predict_arrays(
-            sequence: Array,
-            atoms: Array,
-            atom_mask: Array,
-            residue_index: Array,
-            asym_id: Array,
-            entity_id: Array,
-            interface_asym_id: Array,
-            seq_mask: Array,
-            flags: Array,
-            softmax_weight: Array,
-            one_hot_weight: Array,
-            temperature: Array,
-            logit_scale: Array,
-        ):
-            seq_feat, seq_prof = prepare_design_sequence_features(
-                sequence, flags, softmax_weight, one_hot_weight, temperature, logit_scale, self.amino_acid_bias
+            @jax.jit
+            def _prep_arrays(
+                sequence: Array,
+                atoms: Array,
+                atom_mask: Array,
+                residue_index: Array,
+                asym_id: Array,
+                entity_id: Array,
+                seq_mask: Array,
+                flags: Array,
+                softmax_weight: Array,
+                one_hot_weight: Array,
+                temperature: Array,
+                logit_scale: Array,
+            ):
+                seq_feat, seq_prof = prepare_design_sequence_features(
+                    sequence, flags, softmax_weight, one_hot_weight, temperature, logit_scale, aa_bias
+                )
+                aatype = seq_feat.argmax(-1).astype(jnp.int32)
+                target_feat = jnp.pad(seq_feat.astype(jnp.float32), [[0, 0], [0, 1]])
+                msa_feat = (
+                    jnp.zeros((1, L, 49), dtype=jnp.float32)
+                    .at[:, :, 0:20]
+                    .set(seq_feat[None].astype(jnp.float32))
+                    .at[:, :, 25:45]
+                    .set(seq_prof[None].astype(jnp.float32))
+                )
+                msa_mask = (jnp.ones((1, L), dtype=jnp.float32) * seq_mask[None]).astype(jnp.float32)
+                offset = cyclic_sequence_offsets(residue_index, asym_id, flags, seq_mask, cyclic_mode)
+                tmpl = target_template_features(aatype, atoms, atom_mask, flags, residue_index, target_flex)
+                t_aatype = tmpl["template_aatype"].astype(jnp.int32)
+                t_pos = tmpl["template_all_atom_positions"].astype(jnp.float32)
+                t_mask = tmpl["template_all_atom_mask"].astype(jnp.float32)
+                if has_templates:
+                    t1d_feat, t1d_mask = _template_1d_features(t_aatype, t_pos, t_mask, is_multimer)
+                else:
+                    t1d_feat = jnp.zeros((1, L, 1), dtype=jnp.float32)
+                    t1d_mask = jnp.zeros((1, L), dtype=jnp.float32)
+                return (
+                    target_feat,
+                    msa_feat,
+                    aatype,
+                    residue_index.astype(jnp.int32),
+                    offset.astype(jnp.int32),
+                    asym_id.astype(jnp.int32),
+                    entity_id.astype(jnp.int32),
+                    asym_id.astype(jnp.int32),
+                    seq_mask.astype(jnp.float32),
+                    msa_mask,
+                    t_aatype,
+                    t_pos,
+                    t_mask,
+                    t1d_feat,
+                    t1d_mask,
+                )
+
+            self._fwd_prep_cache[prep_key] = _prep_arrays
+            prep_fn = _prep_arrays
+
+        op_key = (model_id, L, self.num_recycle, self.use_bf16)
+        op_fn = self._fwd_op_cache.get(op_key)
+        if op_fn is None:
+            ffi_fn = jax.ffi.ffi_call(
+                "bc2_af2_forward",
+                (
+                    jax.ShapeDtypeStruct((L, 37, 3), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 37), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 50), jnp.float32),
+                    jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
+                    jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 37), jnp.float32),
+                ),
+                vmap_method="sequential",
             )
-            aatype = seq_feat.argmax(-1).astype(jnp.int32)
-            target_feat = jnp.pad(seq_feat.astype(jnp.float32), [[0, 0], [0, 1]])
-            msa_feat = (
-                jnp.zeros((1, L, 49), dtype=jnp.float32)
-                .at[:, :, 0:20]
-                .set(seq_feat[None].astype(jnp.float32))
-                .at[:, :, 25:45]
-                .set(seq_prof[None].astype(jnp.float32))
-            )
-            msa_mask = (jnp.ones((1, L), dtype=jnp.float32) * seq_mask[None]).astype(jnp.float32)
-            offset = cyclic_sequence_offsets(residue_index, asym_id, flags, seq_mask, self.cyclic_offset_mode)
+            num_recycle = self.num_recycle
+            use_bf16 = self.use_bf16
 
-            tmpl = target_template_features(
-                aatype, atoms, atom_mask, flags, residue_index, self.target_flexibility
-            )
-            t_aatype = tmpl["template_aatype"].astype(jnp.int32)
-            t_pos = tmpl["template_all_atom_positions"].astype(jnp.float32)
-            t_mask = tmpl["template_all_atom_mask"].astype(jnp.float32)
-            if has_templates:
-                t1d_feat, t1d_mask = _template_1d_features(t_aatype, t_pos, t_mask, is_multimer)
-            else:
-                t1d_feat = jnp.zeros((1, L, 1), dtype=jnp.float32)
-                t1d_mask = jnp.zeros((1, L), dtype=jnp.float32)
+            @jax.jit
+            def _run_op(*feat_args):
+                return ffi_fn(
+                    *feat_args,
+                    model_id=np.int32(model_id),
+                    num_recycle=np.int32(num_recycle),
+                    use_bf16=bool(use_bf16),
+                    mask_template_interchain=True,
+                )
 
-            atom37, atom37_mask_f, plddt_logits, pae_logits, dgram_logits, exp_res_logits = ffi_fn(
-                target_feat,
-                msa_feat,
-                aatype,
-                residue_index.astype(jnp.int32),
-                offset.astype(jnp.int32),
-                asym_id.astype(jnp.int32),
-                entity_id.astype(jnp.int32),
-                asym_id.astype(jnp.int32),
-                seq_mask.astype(jnp.float32),
-                msa_mask,
-                t_aatype,
-                t_pos,
-                t_mask,
-                t1d_feat,
-                t1d_mask,
-                model_id=np.int32(model_id),
-                num_recycle=np.int32(self.num_recycle),
-                use_bf16=bool(self.use_bf16),
-                mask_template_interchain=True,
-            )
+            self._fwd_op_cache[op_key] = _run_op
+            op_fn = _run_op
 
-            af_outputs = {
-                "predicted_lddt": {"logits": plddt_logits},
-                "predicted_aligned_error": {"logits": pae_logits, "breaks": pae_breaks},
-                "experimentally_resolved": {"logits": exp_res_logits},
-                "distogram": {"logits": dgram_logits},
-            }
-            metrics = alphafold_prediction_metrics(af_outputs, seq_mask, interface_asym_id)
-            return atom37.astype(jnp.float16), atom37_mask_f.astype(bool), metrics
+        post_fn = self._fwd_post_cache.get(L)
+        if post_fn is None:
+            pae_breaks = jnp.asarray(_PAE_BREAKS_NP, dtype=jnp.float32)
 
-        fn = jax.jit(_predict_arrays)
-        self._jit_cache[cache_key] = fn
-        return fn
+            @jax.jit
+            def _post_arrays(
+                atom37: Array,
+                atom37_mask_f: Array,
+                plddt_logits: Array,
+                pae_logits: Array,
+                dgram_logits: Array,
+                exp_res_logits: Array,
+                seq_mask: Array,
+                interface_asym_id: Array,
+                atoms: Array,
+                atom_mask: Array,
+                flags: Array,
+            ):
+                af_outputs = {
+                    "predicted_lddt": {"logits": plddt_logits},
+                    "predicted_aligned_error": {"logits": pae_logits, "breaks": pae_breaks},
+                    "experimentally_resolved": {"logits": exp_res_logits},
+                    "distogram": {"logits": dgram_logits},
+                }
+                metrics = alphafold_prediction_metrics(af_outputs, seq_mask, interface_asym_id)
+                pos_f16 = atom37.astype(jnp.float16)
+                mask_b = atom37_mask_f.astype(bool)
+                aligned = align_prediction_to_target_template(pos_f16, mask_b, atoms, atom_mask, flags)
+                return aligned, mask_b, metrics
+
+            self._fwd_post_cache[L] = _post_arrays
+            post_fn = _post_arrays
+
+        return prep_fn, op_fn, post_fn
 
     def predict(
         self,
@@ -407,14 +475,10 @@ class BC2ValPredictor(ProteinPredictor):
             raise NotImplementedError("BC2ValPredictor does not yet support large_complex_initialization=True")
         if self.dropout:
             raise NotImplementedError("BC2ValPredictor is a deterministic validation predictor (dropout must be False)")
-        # Release transient design workspace (Stack/ARENA/keep/staging) at the design->validation boundary
-        # when running a standalone validation predictor so design and refold VRAM never stack.
-        if (
-            not compile_only
-            and type(self) is BC2ValPredictor
-            and os.environ.get("BC2_RELEASE_DESIGN_ON_VAL", "1") != "0"
-        ):
-            release_design_workspace()
+        # Release transient design workspace at the design->validation boundary only when GPU
+        # free VRAM is tight (controlled by BC2_RELEASE_DESIGN_ON_VAL=auto|1|0).
+        if not compile_only and type(self) is BC2ValPredictor:
+            maybe_release_design_workspace()
         model_name = self._resolve_model_name(model)
         return {
             name: self._predict_complex(
@@ -511,28 +575,36 @@ class BC2ValPredictor(ProteinPredictor):
             pae_in = np.pad(pae_logits_np, ((0, pad), (0, pad), (0, 0)))
             sm_in = np.pad(seq_mask_np, (0, pad))
             iasym_in = np.pad(np.asarray(interface_asym_id, dtype=np.int32), (0, pad), constant_values=len(chain_names))
+            pos_in = np.pad(pos37_np.astype(np.float16), ((0, pad), (0, 0), (0, 0)))
+            mask_in = np.pad(mask37_np.astype(bool), ((0, pad), (0, 0)))
+            atoms_in = jnp.pad(atoms, [[0, pad], [0, 0], [0, 0]])
+            amask_in = jnp.pad(atom_mask, [[0, pad], [0, 0]])
+            flags_in = jnp.pad(flags, [0, pad])
         else:
             plddt_in = plddt_logits_np
             pae_in = pae_logits_np
             sm_in = seq_mask_np
             iasym_in = np.asarray(interface_asym_id, dtype=np.int32)
+            pos_in = pos37_np.astype(np.float16)
+            mask_in = mask37_np.astype(bool)
+            atoms_in = atoms
+            amask_in = atom_mask
+            flags_in = flags
 
-        metrics_fn = self._compiled_metrics(bucket_len)
-        metrics = metrics_fn(
+        post_fn = self._compiled_metrics(bucket_len)
+        aligned_pad, metrics = post_fn(
             jnp.asarray(plddt_in, dtype=jnp.float32),
             jnp.asarray(pae_in, dtype=jnp.float32),
             jnp.asarray(sm_in, dtype=jnp.float32),
             jnp.asarray(iasym_in, dtype=jnp.int32),
+            jnp.asarray(pos_in, dtype=jnp.float16),
+            jnp.asarray(mask_in, dtype=bool),
+            atoms_in,
+            amask_in,
+            flags_in,
         )
         metrics = {name: trim_prediction_padding(value, residue_count) for name, value in metrics.items()}
-
-        positions = align_prediction_to_target_template(
-            jnp.asarray(pos37_np, dtype=jnp.float16),
-            jnp.asarray(mask37_np, dtype=bool),
-            atoms,
-            atom_mask,
-            flags,
-        )
+        positions = aligned_pad[:residue_count]
         mask = jnp.asarray(mask37_np, dtype=bool)
         predicted_chain_arrays = split_residue_arrays_by_chain(
             chain_names, chain_lengths, atoms=positions, atom_mask=mask
@@ -601,15 +673,14 @@ class BC2ValPredictor(ProteinPredictor):
             interface_asym_id = jnp.pad(interface_asym_id, [0, padding_length], constant_values=len(chain_names))
             seq_mask = jnp.pad(seq_mask, [0, padding_length])
 
-        compiled = self._compiled_forward(model, padded_residue_count)
-        args = (
+        prep_fn, op_fn, post_fn = self._compiled_forward(model, padded_residue_count)
+        prep_args = (
             sequence,
             atoms,
             atom_mask,
             residue_index,
             asym_id,
             entity_id,
-            interface_asym_id,
             seq_mask,
             flags,
             jnp.asarray(softmax_weight, dtype=jnp.float32),
@@ -618,15 +689,61 @@ class BC2ValPredictor(ProteinPredictor):
             jnp.asarray(logit_scale, dtype=jnp.float32),
         )
         if compile_only:
-            compiled.lower(*args).compile()
+            prep_fn.lower(*prep_args).compile()
+            L = padded_residue_count
+            has_tmpl = self._model_has_templates(model)
+            is_multimer = self.model_families[model][0] == "multimer"
+            t1d_c = (34 if is_multimer else 57) if has_tmpl else 1
+            feat_shapes = (
+                jax.ShapeDtypeStruct((L, 21), jnp.float32),
+                jax.ShapeDtypeStruct((1, L, 49), jnp.float32),
+                jax.ShapeDtypeStruct((L,), jnp.int32),
+                jax.ShapeDtypeStruct((L,), jnp.int32),
+                jax.ShapeDtypeStruct((L, L), jnp.int32),
+                jax.ShapeDtypeStruct((L,), jnp.int32),
+                jax.ShapeDtypeStruct((L,), jnp.int32),
+                jax.ShapeDtypeStruct((L,), jnp.int32),
+                jax.ShapeDtypeStruct((L,), jnp.float32),
+                jax.ShapeDtypeStruct((1, L), jnp.float32),
+                jax.ShapeDtypeStruct((1, L), jnp.int32),
+                jax.ShapeDtypeStruct((1, L, 37, 3), jnp.float32),
+                jax.ShapeDtypeStruct((1, L, 37), jnp.float32),
+                jax.ShapeDtypeStruct((1, L, t1d_c), jnp.float32),
+                jax.ShapeDtypeStruct((1, L), jnp.float32),
+            )
+            op_fn.lower(*feat_shapes).compile()
+            post_fn.lower(
+                jax.ShapeDtypeStruct((L, 37, 3), jnp.float32),
+                jax.ShapeDtypeStruct((L, 37), jnp.float32),
+                jax.ShapeDtypeStruct((L, 50), jnp.float32),
+                jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
+                jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
+                jax.ShapeDtypeStruct((L, 37), jnp.float32),
+                seq_mask,
+                interface_asym_id,
+                atoms,
+                atom_mask,
+                flags,
+            ).compile()
             return StructurePrediction(protein_complex=protein_complex, metrics={})
 
-        positions, mask, metrics = compiled(*args)
-        positions, mask = positions[:residue_count], mask[:residue_count]
-        metrics = {name: trim_prediction_padding(value, residue_count) for name, value in metrics.items()}
-        positions = align_prediction_to_target_template(
-            positions, mask, atoms[:residue_count], atom_mask[:residue_count], flags[:residue_count]
+        feats = prep_fn(*prep_args)
+        atom37, atom37_mask_f, plddt_logits, pae_logits, dgram_logits, exp_res_logits = op_fn(*feats)
+        positions_pad, mask_pad, metrics = post_fn(
+            atom37,
+            atom37_mask_f,
+            plddt_logits,
+            pae_logits,
+            dgram_logits,
+            exp_res_logits,
+            seq_mask,
+            interface_asym_id,
+            atoms,
+            atom_mask,
+            flags,
         )
+        positions, mask = positions_pad[:residue_count], mask_pad[:residue_count]
+        metrics = {name: trim_prediction_padding(value, residue_count) for name, value in metrics.items()}
         predicted_chain_arrays = split_residue_arrays_by_chain(
             chain_names, chain_lengths, atoms=positions, atom_mask=mask
         )

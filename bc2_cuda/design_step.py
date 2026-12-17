@@ -344,7 +344,7 @@ class BC2DesignModel(BC2ValPredictor, DifferentiableProteinPredictor):
         presets: str | tuple[str, ...] = tuple(f"model_{i}_multimer_v3" for i in range(1, 6)),
         data_dir: str | None = None,
         key: Array | None = None,
-        max_cache_size: int = 8,
+        max_cache_size: int = 64,
         models: tuple[str, ...] | None = None,
         num_recycle: int = 1,
         cyclic_offset_mode: str = "direction",
@@ -376,7 +376,13 @@ class BC2DesignModel(BC2ValPredictor, DifferentiableProteinPredictor):
         _ensure_design_ffi_registered()
         self.dropout = bool(dropout)
         self.models = self.presets if models is None else tuple(models)
-        self.gradient_compile_cache = CompiledModelCache(max_cache_size)
+        cache_cap = max(1, int(max_cache_size))
+        self.gradient_compile_cache = CompiledModelCache(cache_cap)
+        self._single_feat_fwd_cache = CompiledModelCache(cache_cap)
+        self._single_feat_bwd_cache = CompiledModelCache(cache_cap)
+        self._single_loss_vjp_cache = CompiledModelCache(cache_cap)
+        self._trunk_fwd_op_cache = CompiledModelCache(max(cache_cap, 64))
+        self._trunk_bwd_op_cache = CompiledModelCache(max(cache_cap, 64))
         self.attention_backend = "cuda_native"
         self.last_attention_backend = "cuda_native"
         self.executed_lengths: set[int] = set()
@@ -408,6 +414,305 @@ class BC2DesignModel(BC2ValPredictor, DifferentiableProteinPredictor):
             )
         finally:
             self.dropout = saved_dropout
+
+    def _compiled_trunk_ops(self, model_id: int, L: int, dropout: bool) -> tuple[Callable, Callable]:
+        """Return lightweight 1-op JIT wrappers for bc2_af2_design_{fwd,bwd} (compiles in ~10ms)."""
+        fwd_key = (model_id, L, self.num_recycle, self.use_bf16, dropout)
+        fwd_fn = self._trunk_fwd_op_cache.get(fwd_key)
+        if fwd_fn is None:
+            _ensure_design_ffi_registered()
+            fwd_ffi = jax.ffi.ffi_call(
+                "bc2_af2_design_fwd",
+                (
+                    jax.ShapeDtypeStruct((L, 37, 3), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 37), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 50), jnp.float32),
+                    jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
+                    jax.ShapeDtypeStruct((L, L, 64), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 37), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 256), jnp.float32),
+                    jax.ShapeDtypeStruct((L, L, 128), jnp.float32),
+                    jax.ShapeDtypeStruct((L, 37, 3), jnp.float32),
+                    jax.ShapeDtypeStruct((2,), jnp.int32),
+                ),
+                vmap_method="sequential",
+            )
+            num_recycle = self.num_recycle
+            use_bf16 = self.use_bf16
+
+            @jax.jit
+            def _run_fwd(
+                target_feat, msa_feat, aatype, res_idx, offset, asym_id, entity_id,
+                sym_id, seq_mask, msa_mask, t_aatype, t_pos, t_mask, t1d_feat, t1d_mask, drop_seed,
+            ):
+                return fwd_ffi(
+                    target_feat, msa_feat, aatype, res_idx, offset, asym_id, entity_id,
+                    sym_id, seq_mask, msa_mask, t_aatype, t_pos, t_mask, t1d_feat, t1d_mask, drop_seed,
+                    model_id=np.int32(model_id),
+                    num_recycle=np.int32(num_recycle),
+                    use_bf16=bool(use_bf16),
+                    mask_template_interchain=True,
+                    dropout=bool(dropout),
+                )
+
+            self._trunk_fwd_op_cache.set(fwd_key, _run_fwd)
+            fwd_fn = _run_fwd
+
+        bwd_key = (model_id, L, self.use_bf16, dropout)
+        bwd_fn = self._trunk_bwd_op_cache.get(bwd_key)
+        if bwd_fn is None:
+            _ensure_design_ffi_registered()
+            bwd_ffi = jax.ffi.ffi_call(
+                "bc2_af2_design_bwd",
+                (
+                    jax.ShapeDtypeStruct((L, 21), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L, 49), jnp.float32),
+                ),
+                vmap_method="sequential",
+            )
+            use_bf16 = self.use_bf16
+
+            @jax.jit
+            def _run_bwd(
+                target_feat, msa_feat, aatype, res_idx, offset, asym_id, entity_id,
+                sym_id, seq_mask, msa_mask, t_aatype, t_pos, t_mask, t1d_feat, t1d_mask,
+                prev_row, prev_pair, prev_pos, drop_seed, tape_id,
+                g_atom37, g_plddt, g_pae, g_dgram, g_exp_res,
+            ):
+                return bwd_ffi(
+                    target_feat, msa_feat, aatype, res_idx, offset, asym_id, entity_id,
+                    sym_id, seq_mask, msa_mask, t_aatype, t_pos, t_mask, t1d_feat, t1d_mask,
+                    prev_row, prev_pair, prev_pos, drop_seed, tape_id,
+                    jnp.asarray(g_atom37, dtype=jnp.float32),
+                    jnp.asarray(g_plddt, dtype=jnp.float32),
+                    jnp.asarray(g_pae, dtype=jnp.float32),
+                    jnp.asarray(g_dgram, dtype=jnp.float32),
+                    jnp.asarray(g_exp_res, dtype=jnp.float32),
+                    model_id=np.int32(model_id),
+                    use_bf16=bool(use_bf16),
+                    mask_template_interchain=True,
+                    dropout=bool(dropout),
+                )
+
+            self._trunk_bwd_op_cache.set(bwd_key, _run_bwd)
+            bwd_fn = _run_bwd
+
+        return fwd_fn, bwd_fn
+
+    def _compiled_single_state_stages(
+        self,
+        is_multimer: bool,
+        has_templates: bool,
+        complex_shapes: tuple[tuple[str, tuple[str, ...], tuple[int, ...]], ...],
+        reference_shapes: tuple[tuple[str, tuple[str, ...], tuple[int, ...]], ...],
+        losses: dict[str, DesignLoss],
+    ) -> tuple[Callable, Callable, Callable]:
+        """Return shared model/dropout-independent (feat_fwd, loss_vjp, feat_bwd) JITs.
+
+        Decouples heavy BindCraft2 loss + Kabsch + metrics XLA compilation from `model_id` and
+        `dropout`, cutting XLA compilations from 10 (5 models x 2 dropout modes) down to 1 per shape.
+        """
+        state_name, state_chain_names, chain_lengths = complex_shapes[0]
+        L = sum(chain_lengths)
+        arch_sig = (is_multimer, has_templates)
+        feat_key = (
+            arch_sig,
+            complex_shapes,
+            self.multi_chain_binders,
+            self.target_flexibility,
+            self.cyclic_offset_mode,
+        )
+        feat_fwd = self._single_feat_fwd_cache.get(feat_key)
+        feat_bwd = self._single_feat_bwd_cache.get(feat_key)
+        if feat_fwd is None or feat_bwd is None:
+            multi_chain_binders = self.multi_chain_binders
+            target_flexibility = self.target_flexibility
+            cyclic_offset_mode = self.cyclic_offset_mode
+            aa_bias = self.amino_acid_bias
+
+            def _seq_to_target_msa(sequences, flags, softmax_weight, one_hot_weight, temperature, logit_scale):
+                sequence = jnp.concatenate([sequences[c] for c in state_chain_names], axis=0)
+                seq_feat, seq_prof = prepare_design_sequence_features(
+                    sequence, flags, softmax_weight, one_hot_weight, temperature, logit_scale, aa_bias
+                )
+                target_feat = jnp.pad(seq_feat.astype(jnp.float32), [[0, 0], [0, 1]])
+                msa_feat = (
+                    jnp.zeros((1, L, 49), dtype=jnp.float32)
+                    .at[:, :, 0:20]
+                    .set(seq_feat[None].astype(jnp.float32))
+                    .at[:, :, 25:45]
+                    .set(seq_prof[None].astype(jnp.float32))
+                )
+                return target_feat, msa_feat, seq_feat
+
+            @jax.jit
+            def _feat_fwd(sequences, template, softmax_weight, one_hot_weight, temperature, logit_scale):
+                atoms = template["atoms"]
+                atom_mask = template["atom_mask"]
+                flags = template["flags"]
+                residue_index = template["residue_index"]
+                asym_id = residue_chain_ids(chain_lengths)
+                entity_id = residue_entity_ids(state_chain_names, chain_lengths, multi_chain_binders)
+                res_idx = (
+                    monomer_chain_break_indices(chain_lengths, residue_index)
+                    if (not is_multimer and len(state_chain_names) > 1)
+                    else residue_index
+                )
+                seq_mask = real_residue_weights(flags)
+                target_feat, msa_feat, seq_feat = _seq_to_target_msa(
+                    sequences, flags, softmax_weight, one_hot_weight, temperature, logit_scale
+                )
+                aatype = jax.lax.stop_gradient(seq_feat.argmax(-1).astype(jnp.int32))
+                msa_mask = (jnp.ones((1, L), dtype=jnp.float32) * seq_mask[None]).astype(jnp.float32)
+                offset = cyclic_sequence_offsets(res_idx, asym_id, flags, seq_mask, cyclic_offset_mode)
+                tmpl = target_template_features(aatype, atoms, atom_mask, flags, res_idx, target_flexibility)
+                t_aatype = tmpl["template_aatype"].astype(jnp.int32)
+                t_pos = tmpl["template_all_atom_positions"].astype(jnp.float32)
+                t_mask = tmpl["template_all_atom_mask"].astype(jnp.float32)
+                if has_templates:
+                    t1d_feat, t1d_mask = _template_1d_features(t_aatype, t_pos, t_mask, is_multimer)
+                else:
+                    t1d_feat = jnp.zeros((1, L, 1), dtype=jnp.float32)
+                    t1d_mask = jnp.zeros((1, L), dtype=jnp.float32)
+                return (
+                    target_feat,
+                    msa_feat,
+                    aatype,
+                    res_idx.astype(jnp.int32),
+                    offset.astype(jnp.int32),
+                    asym_id.astype(jnp.int32),
+                    entity_id.astype(jnp.int32),
+                    asym_id.astype(jnp.int32),
+                    seq_mask.astype(jnp.float32),
+                    msa_mask,
+                    t_aatype,
+                    t_pos,
+                    t_mask,
+                    t1d_feat,
+                    t1d_mask,
+                )
+
+            @jax.jit
+            def _feat_bwd(
+                sequences,
+                flags,
+                softmax_weight,
+                one_hot_weight,
+                temperature,
+                logit_scale,
+                d_target_feat,
+                d_msa_feat,
+                d_sequences_direct,
+            ):
+                def _f(seqs):
+                    tf, mf, _ = _seq_to_target_msa(
+                        seqs, flags, softmax_weight, one_hot_weight, temperature, logit_scale
+                    )
+                    return tf, mf
+
+                _, vjp_fn = jax.vjp(_f, sequences)
+                (d_sequences_trunk,) = vjp_fn((d_target_feat, d_msa_feat))
+                return {c: d_sequences_direct[c] + d_sequences_trunk[c] for c in sequences}
+
+            self._single_feat_fwd_cache.set(feat_key, _feat_fwd)
+            self._single_feat_bwd_cache.set(feat_key, _feat_bwd)
+            feat_fwd, feat_bwd = _feat_fwd, _feat_bwd
+
+        loss_signature = tuple((name, losses[name].function, losses[name].required_states) for name in sorted(losses))
+        loss_key = (arch_sig, complex_shapes, reference_shapes, loss_signature)
+        loss_vjp = self._single_loss_vjp_cache.get(loss_key)
+        if loss_vjp is None:
+            pae_breaks = jnp.asarray(_PAE_BREAKS_NP, dtype=jnp.float32)
+
+            def _loss_from_trunk(
+                sequences,
+                trunk_diff_outputs,
+                atom37_mask_f,
+                template,
+                reference_templates,
+                weights,
+                frozen_interfaces,
+            ):
+                atom37, plddt_logits, pae_logits, dgram_logits, exp_res_logits = trunk_diff_outputs
+                atoms = template["atoms"]
+                atom_mask = template["atom_mask"]
+                flags = template["flags"]
+                residue_index = template["residue_index"]
+                seq_mask = real_residue_weights(flags)
+                sequence = jnp.concatenate([sequences[c] for c in state_chain_names], axis=0)
+
+                af_outputs = {
+                    "predicted_lddt": {"logits": plddt_logits},
+                    "predicted_aligned_error": {"logits": pae_logits, "breaks": pae_breaks},
+                    "experimentally_resolved": {"logits": exp_res_logits},
+                    "distogram": {"logits": dgram_logits},
+                }
+                predicted_atom_positions = atom37.astype(jnp.float16)
+                predicted_atom_mask = atom37_mask_f.astype(bool)
+                metrics = alphafold_prediction_metrics(
+                    af_outputs, seq_mask, interface_asym_ids(state_chain_names, chain_lengths)
+                )
+                predicted_atom_positions = align_prediction_to_target_template(
+                    predicted_atom_positions, predicted_atom_mask, atoms, atom_mask, flags
+                )
+                input_chain_arrays = split_residue_arrays_by_chain(
+                    state_chain_names,
+                    chain_lengths,
+                    sequence=sequence,
+                    atoms=atoms,
+                    atom_mask=atom_mask,
+                    flags=flags,
+                    residue_index=residue_index,
+                )
+                predicted_chain_arrays = split_residue_arrays_by_chain(
+                    state_chain_names,
+                    chain_lengths,
+                    atoms=predicted_atom_positions,
+                    atom_mask=predicted_atom_mask,
+                )
+                input_complex = {name: Protein(**input_chain_arrays[name]) for name in state_chain_names}
+                protein_complex = {
+                    name: input_complex[name].replace(**predicted_chain_arrays[name]) for name in state_chain_names
+                }
+                protein_states = {state_name: input_complex}
+                predictions = {state_name: StructurePrediction(protein_complex=protein_complex, metrics=dict(metrics))}
+                prediction_arrays = {state_name: (predicted_atom_positions, predicted_atom_mask, metrics)}
+
+                loss_predictions = dict(predictions)
+                for ref_state, ref_chains, ref_lengths in reference_shapes:
+                    ref_tmpl = reference_templates[ref_state]
+                    chain_arrays = split_residue_arrays_by_chain(
+                        ref_chains,
+                        ref_lengths,
+                        sequence=jnp.concatenate([sequences[name] for name in ref_chains], axis=0),
+                        atoms=ref_tmpl["atoms"],
+                        atom_mask=ref_tmpl["atom_mask"],
+                        flags=ref_tmpl["flags"],
+                        residue_index=ref_tmpl["residue_index"],
+                    )
+                    loss_predictions[ref_state] = StructurePrediction(
+                        protein_complex={name: Protein(**chain_arrays[name]) for name in ref_chains},
+                        metrics={"plddt": ref_tmpl["plddt"]},
+                    )
+
+                weighted_losses = {
+                    name: weights[name]
+                    * entry.function(protein_states, loss_predictions, **frozen_interfaces.get(name, {}))
+                    for name, entry in losses.items()
+                }
+                total_loss = sum(weighted_losses.values()) if weighted_losses else jnp.asarray(0.0, dtype=jnp.float32)
+                for name, entry in losses.items():
+                    for sname in (entry.required_states or prediction_arrays.keys()) & prediction_arrays.keys():
+                        smetrics = prediction_arrays[sname][2]
+                        if name in smetrics:
+                            raise ValueError(f"loss {name!r} would overwrite an existing metric on {sname!r}")
+                        smetrics[name] = weighted_losses[name]
+                return total_loss, prediction_arrays
+
+            loss_vjp = jax.jit(jax.value_and_grad(_loss_from_trunk, argnums=(0, 1), has_aux=True))
+            self._single_loss_vjp_cache.set(loss_key, loss_vjp)
+
+        return feat_fwd, loss_vjp, feat_bwd
 
     def _compiled_sequence_gradients(
         self,
@@ -701,24 +1006,199 @@ class BC2DesignModel(BC2ValPredictor, DifferentiableProteinPredictor):
             self.key, subkey = jax.random.split(self.key)
             drop_seeds[state_name] = jax.random.bits(subkey, (2,), dtype=jnp.uint32).view(jnp.int32)
 
-        compiled_grad = self._compiled_sequence_gradients(model_name, complex_shapes, reference_shapes, losses)
-        grad_args = (
-            sequences,
-            state_templates,
-            reference_templates,
-            weights,
-            frozen_interfaces,
-            drop_seeds,
-            jnp.asarray(softmax_weight, dtype=jnp.float32),
-            jnp.asarray(one_hot_weight, dtype=jnp.float32),
-            jnp.asarray(temperature, dtype=jnp.float32),
-            jnp.asarray(logit_scale, dtype=jnp.float32),
-        )
-        if compile_only:
-            compiled_grad.lower(*grad_args).compile()
-            return {}, {}, jnp.asarray(0.0, dtype=jnp.float32)
+        sw_arr = jnp.asarray(softmax_weight, dtype=jnp.float32)
+        oh_arr = jnp.asarray(one_hot_weight, dtype=jnp.float32)
+        t_arr = jnp.asarray(temperature, dtype=jnp.float32)
+        ls_arr = jnp.asarray(logit_scale, dtype=jnp.float32)
 
-        (design_loss, prediction_arrays), shared_chain_gradients = compiled_grad(*grad_args)
+        if len(complex_shapes) == 1:
+            state_name0, _, chain_lengths0 = complex_shapes[0]
+            L0 = sum(chain_lengths0)
+            model_id = self.model_ids[model_name]
+            ckpt = self.checkpoints[model_name]
+            feat_fwd, loss_vjp, feat_bwd = self._compiled_single_state_stages(
+                ckpt.is_multimer, ckpt.has_templates, complex_shapes, reference_shapes, losses
+            )
+            trunk_fwd_op, trunk_bwd_op = self._compiled_trunk_ops(model_id, L0, self.dropout)
+            tmpl0 = state_templates[state_name0]
+            dseed0 = drop_seeds[state_name0]
+            if compile_only:
+                feat_args = (sequences, tmpl0, sw_arr, oh_arr, t_arr, ls_arr)
+                feat_fwd.lower(*feat_args).compile()
+                rf0 = ckpt.tmpl_row_features if ckpt.has_templates else 1
+                abs_feat = (
+                    jax.ShapeDtypeStruct((L0, 21), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L0, 49), jnp.float32),
+                    jax.ShapeDtypeStruct((L0,), jnp.int32),
+                    jax.ShapeDtypeStruct((L0,), jnp.int32),
+                    jax.ShapeDtypeStruct((L0, L0), jnp.int32),
+                    jax.ShapeDtypeStruct((L0,), jnp.int32),
+                    jax.ShapeDtypeStruct((L0,), jnp.int32),
+                    jax.ShapeDtypeStruct((L0,), jnp.int32),
+                    jax.ShapeDtypeStruct((L0,), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L0), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L0), jnp.int32),
+                    jax.ShapeDtypeStruct((1, L0, 37, 3), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L0, 37), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L0, rf0), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L0), jnp.float32),
+                )
+                trunk_fwd_op.lower(*abs_feat, dseed0).compile()
+                abs_trunk_diff = (
+                    jax.ShapeDtypeStruct((L0, 37, 3), jnp.float32),
+                    jax.ShapeDtypeStruct((L0, 50), jnp.float32),
+                    jax.ShapeDtypeStruct((L0, L0, 64), jnp.float32),
+                    jax.ShapeDtypeStruct((L0, L0, 64), jnp.float32),
+                    jax.ShapeDtypeStruct((L0, 37), jnp.float32),
+                )
+                loss_vjp.lower(
+                    sequences,
+                    abs_trunk_diff,
+                    jax.ShapeDtypeStruct((L0, 37), jnp.float32),
+                    tmpl0,
+                    reference_templates,
+                    weights,
+                    frozen_interfaces,
+                ).compile()
+                trunk_bwd_op.lower(
+                    *abs_feat,
+                    jax.ShapeDtypeStruct((L0, 256), jnp.float32),
+                    jax.ShapeDtypeStruct((L0, L0, 128), jnp.float32),
+                    jax.ShapeDtypeStruct((L0, 37, 3), jnp.float32),
+                    dseed0,
+                    jax.ShapeDtypeStruct((2,), jnp.int32),
+                    *abs_trunk_diff,
+                ).compile()
+                abs_dseq = {c: jax.ShapeDtypeStruct(a.shape, a.dtype) for c, a in sequences.items()}
+                feat_bwd.lower(
+                    sequences,
+                    tmpl0["flags"],
+                    sw_arr,
+                    oh_arr,
+                    t_arr,
+                    ls_arr,
+                    jax.ShapeDtypeStruct((L0, 21), jnp.float32),
+                    jax.ShapeDtypeStruct((1, L0, 49), jnp.float32),
+                    abs_dseq,
+                ).compile()
+                return {}, {}, jnp.asarray(0.0, dtype=jnp.float32)
+
+            (
+                target_feat,
+                msa_feat,
+                aatype,
+                res_idx,
+                offset,
+                asym_id,
+                entity_id,
+                sym_id,
+                seq_mask,
+                msa_mask,
+                t_aatype,
+                t_pos,
+                t_mask,
+                t1d_feat,
+                t1d_mask,
+            ) = feat_fwd(sequences, tmpl0, sw_arr, oh_arr, t_arr, ls_arr)
+
+            (
+                atom37,
+                atom37_mask_f,
+                plddt_logits,
+                pae_logits,
+                dgram_logits,
+                exp_res_logits,
+                prev_row,
+                prev_pair,
+                prev_pos,
+                tape_id,
+            ) = trunk_fwd_op(
+                target_feat,
+                msa_feat,
+                aatype,
+                res_idx,
+                offset,
+                asym_id,
+                entity_id,
+                sym_id,
+                seq_mask,
+                msa_mask,
+                t_aatype,
+                t_pos,
+                t_mask,
+                t1d_feat,
+                t1d_mask,
+                dseed0,
+            )
+
+            (design_loss, prediction_arrays), (d_sequences_direct, trunk_cotangents) = loss_vjp(
+                sequences,
+                (atom37, plddt_logits, pae_logits, dgram_logits, exp_res_logits),
+                atom37_mask_f,
+                tmpl0,
+                reference_templates,
+                weights,
+                frozen_interfaces,
+            )
+            g_atom37, g_plddt, g_pae, g_dgram, g_exp_res = trunk_cotangents
+
+            d_target_feat, d_msa_feat = trunk_bwd_op(
+                target_feat,
+                msa_feat,
+                aatype,
+                res_idx,
+                offset,
+                asym_id,
+                entity_id,
+                sym_id,
+                seq_mask,
+                msa_mask,
+                t_aatype,
+                t_pos,
+                t_mask,
+                t1d_feat,
+                t1d_mask,
+                prev_row,
+                prev_pair,
+                prev_pos,
+                dseed0,
+                tape_id,
+                g_atom37,
+                g_plddt,
+                g_pae,
+                g_dgram,
+                g_exp_res,
+            )
+            shared_chain_gradients = feat_bwd(
+                sequences,
+                tmpl0["flags"],
+                sw_arr,
+                oh_arr,
+                t_arr,
+                ls_arr,
+                d_target_feat,
+                d_msa_feat,
+                d_sequences_direct,
+            )
+        else:
+            compiled_grad = self._compiled_sequence_gradients(model_name, complex_shapes, reference_shapes, losses)
+            grad_args = (
+                sequences,
+                state_templates,
+                reference_templates,
+                weights,
+                frozen_interfaces,
+                drop_seeds,
+                sw_arr,
+                oh_arr,
+                t_arr,
+                ls_arr,
+            )
+            if compile_only:
+                compiled_grad.lower(*grad_args).compile()
+                return {}, {}, jnp.asarray(0.0, dtype=jnp.float32)
+
+            (design_loss, prediction_arrays), shared_chain_gradients = compiled_grad(*grad_args)
 
         predictions: StructurePredictions = {}
         for canonical_state, canonical_chains, chain_lengths in complex_shapes:

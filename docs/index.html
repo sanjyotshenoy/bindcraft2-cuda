@@ -743,9 +743,9 @@
           <a href="https://github.com/PacesaLab/BindCraft2">BindCraft2</a> with resident C++/CUDA forward and frozen-weight
           backward engines built on <a href="https://github.com/sokrypton/colabfold-cuda">colabfold-cuda</a>, coupled directly on
           JAX&rsquo;s CUDA stream via zero-copy XLA FFI. Across NVIDIA H200, A100, L40S, RTX PRO 6000 Blackwell, and DGX Spark,
-          it delivers <strong>2.03&times;&ndash;2.23&times;</strong> end-to-end 140-round campaign speedups,
-          <strong>6.85&times;&ndash;8.71&times;</strong> faster ProteinMPNN + refolding, <strong>10.7&times;&ndash;18.5&times;</strong>
-          faster cold compilation, and up to <strong>60%</strong> lower unchunked VRAM &mdash; with mathematically lossless
+          it delivers <strong>1.89&times;&ndash;2.23&times;</strong> end-to-end 140-round campaign speedups,
+          <strong>6.80&times;&ndash;8.71&times;</strong> faster ProteinMPNN + refolding, <strong>10.7&times;&ndash;18.5&times;</strong>
+          faster cold compilation, and up to <strong>60%</strong> lower unchunked VRAM in remat mode &mdash; with mathematically lossless
           FP32-residual gradient fidelity.
         </p>
       </div>
@@ -760,7 +760,7 @@
       <div class="kpi">
         <p class="kpi-val">2.23&times;</p>
         <p class="kpi-label">End-to-End Campaign Throughput</p>
-        <p class="kpi-sub">74.1 vs 33.3 traj/hr on H200 (B=4); 2.03&times;&ndash;2.12&times; at B=1 on L40S &amp; A100.</p>
+        <p class="kpi-sub">74.1 vs 33.3 traj/hr on H200 (B=4); 1.89&times;&ndash;2.03&times; at B=1 on DGX Spark, H200 &amp; L40S.</p>
       </div>
       <div class="kpi teal">
         <p class="kpi-val">8.71&times;</p>
@@ -770,7 +770,7 @@
       <div class="kpi purple">
         <p class="kpi-val">&minus;60%</p>
         <p class="kpi-label">Unchunked Peak VRAM</p>
-        <p class="kpi-sub">L=512 in 7.89 GiB, L=768 in 16.50 GiB, L=1,024 in 28.47 GiB (fits 40 GB GPUs).</p>
+        <p class="kpi-sub">Remat mode: L=512 in 7.89 GiB, L=768 in 16.50 GiB, L=1,024 in 28.47 GiB (fits 40 GB GPUs).</p>
       </div>
       <div class="kpi orange">
         <p class="kpi-val">18.5&times;</p>
@@ -811,12 +811,12 @@
   <!-- 01: END-TO-END CAMPAIGNS -->
   <article class="campaign" id="campaigns">
     <p class="campaign-index">01 / End-to-End 140-Round Campaigns</p>
-    <h2>2.03&times;&ndash;2.23&times; higher binder throughput on paired 140-round campaigns</h2>
+    <h2>1.89&times;&ndash;2.23&times; higher binder throughput on paired 140-round campaigns</h2>
     <p class="section-intro">
       All end-to-end benchmarks run the full 4-stage BindCraft2 hallucination schedule (140 gradient steps across all 5
       <code>multimer_v3</code> checkpoints with <code>dropout=True</code>), followed by ProteinMPNN sequence redesign and
       complex/monomer refolding on <code>pdl1_denovo.json</code> (<code>L=194</code>, <code>binder_len=64</code>,
-      <code>seed=42</code>, zero early exits).
+      <code>seed=42</code>; DGX Spark and RTX PRO 6000 runs relax filters for zero early exits, while H200 and L40S use default campaign filters).
     </p>
     <div class="bio-impact">
       <strong>Why end-to-end beats kernel microbenchmarks:</strong> Removing JAX/XLA Evoformer compilation cuts startup
@@ -877,44 +877,29 @@
 
       <div class="gpu-panel" data-gpu-panel="a100">
         <div class="card-head">
-          <h3>NVIDIA A100 (40 / 80 GB) — Paired <code>pdl1_denovo</code> &amp; <code>IL-2R</code> Campaigns</h3>
-          <p class="card-sub">Lower wall time is better · full 140 rounds + MPNN + refold</p>
+          <h3>NVIDIA A100 (40 / 80 GB) — Standalone <code>IL-2R</code> 140-Round Campaigns (Zero Early Exits)</h3>
+          <p class="card-sub">Lower wall time is better · full 140 rounds + MPNN + refold (`sc=2`, `dropout=True`)</p>
         </div>
         <div class="chart-key">
-          <span class="key-item"><i class="swatch sw-ref"></i>Upstream BindCraft2</span>
-          <span class="key-item"><i class="swatch sw-native"></i>bc2-cuda (B=1)</span>
+          <span class="key-item"><i class="swatch sw-native"></i>bc2-cuda (A100-SXM4 80 GB)</span>
+          <span class="key-item"><i class="swatch sw-kit"></i>bc2-cuda (A100-PCIE 40 GB)</span>
         </div>
         <div class="bar-chart">
           <div class="bar-row">
-            <div class="bar-label">pdl1_denovo (L=194, N=2)<small>Upstream · 17.6 traj/hr · 9.20 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill ref" style="width:44.9%">409.5 s</div></div>
-            <div class="bar-val">409.5 s <span class="fit-ratio">1.00&times;</span></div>
+            <div class="bar-label">IL-2R (L=457, sc=2, T1)<small>bc2-cuda · A100-SXM4 80 GB · 35.6 GiB NVML</small></div>
+            <div class="bar-track tall"><div class="bar-fill native" style="width:76.0%">492.3 s (16.1 s val)</div></div>
+            <div class="bar-val">492.3 s</div>
           </div>
           <div class="bar-row">
-            <div class="bar-label">pdl1_denovo (L=194, N=2)<small>bc2-cuda · 37.3 traj/hr · 7.33 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill native" style="width:21.2%">193.1 s</div></div>
-            <div class="bar-val">193.1 s <span class="fit-ratio kit">2.12&times;</span></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-label">IL-2R (L=457, sc=2, T1)<small>Upstream · A100-80GB · 33.5 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill ref" style="width:100%">911.7 s</div></div>
-            <div class="bar-val">911.7 s <span class="fit-ratio">1.00&times;</span></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-label">IL-2R (L=457, sc=2, T1)<small>bc2-cuda · A100-80GB · 17.4 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill native" style="width:54.0%">492.3 s</div></div>
-            <div class="bar-val">492.3 s <span class="fit-ratio kit">1.85&times;</span></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-label">IL-2R (L=457, sc=2, T1)<small>bc2-cuda · A100-40GB PCIe · 37.8 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill kit" style="width:62.1%">566.0 s (fits 40 GB)</div></div>
-            <div class="bar-val">566.0 s <span class="fit-ratio kit">1.61&times;</span></div>
+            <div class="bar-label">IL-2R (L=457, sc=2, T1)<small>bc2-cuda · A100-PCIE 40 GB · 37.8 GiB NVML</small></div>
+            <div class="bar-track tall"><div class="bar-fill kit" style="width:87.3%">566.0 s (fits 40 GB)</div></div>
+            <div class="bar-val">566.0 s</div>
           </div>
         </div>
         <p class="chart-note">
           On <code>IL-2R</code> (457 aa, <code>dropout=True</code>, <code>sc=2</code>), <code>bc2-cuda</code> finishes MPNN + refold in
-          <code>16.1 s</code> on A100-SXM4-80GB and completes the entire 140-round campaign cleanly inside a single 40 GB A100 PCIe card
-          (<code>37.83 GiB</code> NVML peak).
+          <code>16.1 s</code> on A100-SXM4-80GB (<code>35.59 GiB</code> NVML peak) and completes the entire 140-round campaign cleanly inside a single 40 GB A100 PCIe card
+          (<code>37.83 GiB</code> NVML peak). See <a href="#replication">Section 02</a> for same-GPU paired A100-SXM4 step latency and VRAM scaling vs. upstream BindCraft2.
         </p>
       </div>
 
@@ -959,46 +944,43 @@
 
       <div class="gpu-panel" data-gpu-panel="rtx6k">
         <div class="card-head">
-          <h3>NVIDIA RTX PRO 6000 Blackwell (96 GB) — <code>v0.3.0</code> Native CUDA 13 4-Row Campaigns</h3>
-          <p class="card-sub">Native CUDA 13.5 <code>_core</code> (<code>nvjet_sm120</code> TMA MMA) &middot; Lossless FP32 residuals &middot; <code>1.33&times;&ndash;1.90&times;</code> faster &amp; <code>&minus;53%&ndash;&minus;80%</code> VRAM vs <code>v0.2.0</code></p>
+          <h3>NVIDIA RTX PRO 6000 Blackwell (96 GB) — <code>v0.3.0</code> Native CUDA 13 Standalone Campaigns</h3>
+          <p class="card-sub">Native CUDA 13.5 <code>_core</code> (<code>nvjet_sm120</code> TMA MMA) &middot; Empty cache, zero early exits, seed 42 &middot; Lossless FP32 residuals</p>
         </div>
         <div class="chart-key">
-          <span class="key-item"><i class="swatch sw-ref"></i>bc2-cuda v0.2.0</span>
           <span class="key-item"><i class="swatch sw-native"></i>bc2-cuda v0.3.0 (native CUDA 13 · FP32 res)</span>
         </div>
         <div class="bar-chart">
           <div class="bar-row">
-            <div class="bar-label">PD-L1 Fixed (179 aa, 3t, sc=10)<small>v0.3.0: T1 66.7 s · 118.1 /hr warm · 12.4 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill native" style="width:21.5%">127.7 s</div></div>
-            <div class="bar-val">127.7 s <span class="fit-ratio kit">1.67&times;</span></div>
+            <div class="bar-label">PD-L1 Fixed (179 aa, 3t, sc=10)<small>T1 66.7 s · 118.1 /hr warm · 12.4 GiB NVML</small></div>
+            <div class="bar-track tall"><div class="bar-fill native" style="width:28.7%">127.7 s</div></div>
+            <div class="bar-val">127.7 s</div>
           </div>
           <div class="bar-row">
-            <div class="bar-label">PD-L1 Fixed 4t (sc=2, B=1)<small>v0.3.0: 99.1 /hr tot · 132.7 /hr warm · 12.4 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill native" style="width:24.5%">145.3 s</div></div>
-            <div class="bar-val">145.3 s <span class="fit-ratio kit">1.90&times;</span></div>
+            <div class="bar-label">PD-L1 Fixed 4t (sc=2, B=1)<small>T1 63.8 s · 99.1 /hr tot · 132.7 /hr warm · 12.4 GiB</small></div>
+            <div class="bar-track tall"><div class="bar-fill native" style="width:32.6%">145.3 s</div></div>
+            <div class="bar-val">145.3 s</div>
           </div>
           <div class="bar-row">
-            <div class="bar-label">PD-L1 Fixed 4t (sc=2, B=4)<small>v0.3.0: 91.2 /hr tot · 18.0 GiB (&minus;71%)</small></div>
-            <div class="bar-track tall"><div class="bar-fill native" style="width:26.6%">157.9 s</div></div>
-            <div class="bar-val">157.9 s <span class="fit-ratio kit">1.74&times;</span></div>
+            <div class="bar-label">PD-L1 Fixed 4t (sc=2, B=4)<small>91.2 /hr tot · 18.0 GiB NVML</small></div>
+            <div class="bar-track tall"><div class="bar-fill native" style="width:35.4%">157.9 s</div></div>
+            <div class="bar-val">157.9 s</div>
           </div>
           <div class="bar-row">
-            <div class="bar-label">PD-L1 Varlen ([60,100], 4t, sc=2)<small>v0.3.0: T1 71.7 s · 13.7 GiB (&minus;63%)</small></div>
-            <div class="bar-track tall"><div class="bar-fill native" style="width:40.2%">238.0 s</div></div>
-            <div class="bar-val">238.0 s <span class="fit-ratio kit">1.61&times;</span></div>
+            <div class="bar-label">PD-L1 Varlen ([60,100], 4t, sc=2)<small>T1 71.7 s · 65.0 /hr warm · 13.7 GiB NVML</small></div>
+            <div class="bar-track tall"><div class="bar-fill native" style="width:53.4%">238.0 s</div></div>
+            <div class="bar-val">238.0 s</div>
           </div>
           <div class="bar-row">
-            <div class="bar-label">IL-2R Fixed (457 aa, 2t, sc=2)<small>v0.3.0: 17.8 /hr warm · 2.66 s refold · 33.1 GiB</small></div>
-            <div class="bar-track tall"><div class="bar-fill native" style="width:75.2%">445.5 s</div></div>
-            <div class="bar-val">445.5 s <span class="fit-ratio kit">1.33&times;</span></div>
+            <div class="bar-label">IL-2R Fixed (457 aa, 2t, sc=2)<small>T1 242.7 s · 17.8 /hr warm · 2.66 s refold · 33.1 GiB</small></div>
+            <div class="bar-track tall"><div class="bar-fill native" style="width:100.0%">445.5 s</div></div>
+            <div class="bar-val">445.5 s</div>
           </div>
         </div>
         <p class="chart-note">
-          vs. <code>bc2-cuda v0.2.0</code> (<code>213.4 / 275.3 / 382.3 / 592.7 s</code>; <code>28.3&ndash;69.9 GiB</code>)
-          and TurboCraft2 v1.1.1 BF16-residual reference on identical RTX PRO 6000 hardware (<code>145.6 / 159.0 / 220.2 / 423.9 s</code>):
-          <code>v0.3.0</code> beats TurboCraft2 v1.1.1 on <strong>PD-L1 Fixed 3t</strong> (<code>127.7 vs 145.6 s</code>, <code>1.14&times;</code>),
-          <strong>PD-L1 Fixed 4t</strong> on both <code>B=1</code> (<code>145.3 vs 159.0 s</code>, <code>1.09&times;</code>) and <code>B=4</code>
-          (<code>157.9 vs 159.0 s</code>), and <strong>PD-L1 Varlen T1</strong> (<code>71.7 vs 76.8 s</code>), while keeping lossless FP32 residuals.
+          Measured standalone on Pitt CRC (<code>NVIDIA RTX PRO 6000 Blackwell Server Edition</code>, 96 GB, driver <code>595.91.07</code>)
+          via <code>python benchmarks/bench_rtx6k_4row.py --seed 42</code> with empty <code>cf-af2</code> cache, relaxed intermediate filters
+          (zero early exits), and default FP32 Evoformer residuals.
         </p>
       </div>
 
@@ -1081,14 +1063,14 @@
           <div class="bar-val">21.0 /hr <span class="fit-ratio">1.00&times;</span></div>
         </div>
         <div class="bar-row">
-          <div class="bar-label">A100 · B=1<small>7.33 GiB peak · 193.1 s (2 traj)</small></div>
-          <div class="bar-track"><div class="bar-fill native" style="width:46.6%">37.3 traj/hr</div></div>
-          <div class="bar-val">37.3 /hr <span class="fit-ratio">2.12&times;</span></div>
+          <div class="bar-label">DGX Spark GB10 · B=1<small>zero early exits · 275.9 s (1 traj)</small></div>
+          <div class="bar-track"><div class="bar-fill native" style="width:16.3%">13.0</div></div>
+          <div class="bar-val">13.0 /hr <span class="fit-ratio">1.89&times;</span></div>
         </div>
         <div class="bar-row">
-          <div class="bar-label">A100 · Vanilla<small>9.20 GiB peak · 409.5 s (2 traj)</small></div>
-          <div class="bar-track"><div class="bar-fill ref" style="width:22.0%">17.6</div></div>
-          <div class="bar-val">17.6 /hr <span class="fit-ratio">1.00&times;</span></div>
+          <div class="bar-label">DGX Spark GB10 · Vanilla<small>zero early exits · 520.4 s (1 traj)</small></div>
+          <div class="bar-track"><div class="bar-fill ref" style="width:8.6%"></div></div>
+          <div class="bar-val">6.9 /hr <span class="fit-ratio">1.00&times;</span></div>
         </div>
       </div>
       <div class="bar-axis">
@@ -1104,11 +1086,12 @@
     <p class="campaign-index">02 / Large-Complex Scaling &amp; IL-2R Replication</p>
     <h2>1.38&times;&ndash;1.94&times; faster unchunked steps up to 1,024 aa without OOM</h2>
     <p class="section-intro">
-      Direct same-GPU unchunked sweeps on NVIDIA A100-SXM4 80 GB and RTX PRO 6000 Blackwell 96 GB across
+      Direct same-GPU unchunked sweeps on NVIDIA A100-SXM4 80 GB (paired vs. upstream BindCraft2 at <code>179&ndash;768 aa</code>)
+      and standalone NVIDIA RTX PRO 6000 Blackwell 96 GB sweeps across
       <code>179 aa</code> (small), <code>457 aa</code> (IL-2R), <code>617 aa</code> (large), <code>768 aa</code> (XL),
-      and <code>1,024 aa</code> (XXL). At <code>1,024 aa</code>, upstream BindCraft2 crashes with OOM
-      (<code>60.8 GiB</code> requested on top of XLA scratch), whereas <code>bc2-cuda</code> with submodule remat fits
-      cleanly in <strong>29.9 GiB NVML</strong> (<code>25.95 GiB</code> workspace + JAX) &mdash; inside a 40 GB GPU.
+      and <code>1,024 aa</code> (XXL). At <code>1,024 aa</code>, <code>bc2-cuda</code> with submodule remat fits
+      unchunked in <strong>29.9 GiB NVML</strong> (<code>25.95 GiB</code> workspace + JAX) &mdash; inside a 40 GB GPU.
+      Both speed and peak VRAM are reported separately for Default vs. Remat configurations below.
     </p>
 
     <div class="flagship-split">
@@ -1204,78 +1187,77 @@
         </div>
       </div>
 
-      <!-- Right: Peak Active & NVML VRAM -->
+      <!-- Right: Peak NVML VRAM (Default vs Remat) -->
       <div class="compact-runtime">
         <div class="card-head">
-          <h3>A100-SXM4 80 GB — Peak Active Memory (GiB)</h3>
-          <p class="card-sub">Lower is better · dashed line = 40 GB card envelope</p>
+          <h3>A100-SXM4 80 GB — Peak NVML Memory (GiB)</h3>
+          <p class="card-sub">Lower is better · dashed line = 40 GB card envelope · per-mode <code>bc2-cuda</code> Default vs. Remat</p>
         </div>
         <div class="chart-key">
-          <span class="key-item"><i class="swatch sw-ref"></i>Upstream JAX Allocator</span>
-          <span class="key-item"><i class="swatch sw-kit"></i>bc2-cuda Remat (ws+JAX)</span>
-          <span class="key-item"><i class="swatch sw-alt"></i>Upstream OOM</span>
+          <span class="key-item"><i class="swatch sw-native"></i>bc2-cuda Default (NVML)</span>
+          <span class="key-item"><i class="swatch sw-kit"></i>bc2-cuda Remat (NVML)</span>
         </div>
 
         <div class="group-block">
-          <div class="group-title">179 aa (Small) <span>NVML: 4.5 &rarr; 2.25 GiB (&minus;50%)</span></div>
+          <div class="group-title">179 aa (Small) <span>Remat ws+JAX: 1.06 GiB</span></div>
           <div class="mini-bars">
             <div class="mini-row">
-              <div class="bar-label">Upstream JAX</div>
-              <div class="bar-track"><div class="bar-fill ref" style="width:2.5%"></div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">1.62 GiB</div>
+              <div class="bar-label">bc2-cuda Default</div>
+              <div class="bar-track"><div class="bar-fill native" style="width:8.2%"></div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">6.53 GiB</div>
             </div>
             <div class="mini-row">
               <div class="bar-label">bc2-cuda Remat</div>
-              <div class="bar-track"><div class="bar-fill kit" style="width:1.7%"></div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">1.06 GiB <span class="fit-ratio kit">&minus;35%</span></div>
+              <div class="bar-track"><div class="bar-fill kit" style="width:2.8%"></div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">2.25 GiB <span class="fit-ratio kit">&minus;66%</span></div>
             </div>
           </div>
         </div>
 
         <div class="group-block">
-          <div class="group-title">457 aa (IL-2R) <span>NVML: 33.5 &rarr; 7.06 GiB (&minus;79%)</span></div>
+          <div class="group-title">457 aa (IL-2R) <span>Remat ws+JAX: 5.41 GiB</span></div>
           <div class="mini-bars">
             <div class="mini-row">
-              <div class="bar-label">Upstream JAX</div>
-              <div class="bar-track"><div class="bar-fill ref" style="width:15.3%"></div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">9.76 GiB</div>
+              <div class="bar-label">bc2-cuda Default</div>
+              <div class="bar-track"><div class="bar-fill native" style="width:21.8%">17.4 GiB</div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">17.44 GiB</div>
             </div>
             <div class="mini-row">
               <div class="bar-label">bc2-cuda Remat</div>
-              <div class="bar-track"><div class="bar-fill kit" style="width:8.5%"></div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">5.41 GiB <span class="fit-ratio kit">&minus;45%</span></div>
+              <div class="bar-track"><div class="bar-fill kit" style="width:8.8%"></div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">7.06 GiB <span class="fit-ratio kit">&minus;60%</span></div>
             </div>
           </div>
         </div>
 
         <div class="group-block">
-          <div class="group-title">617 aa (Large) <span>NVML: 36.5 &rarr; 11.61 GiB (&minus;68%)</span></div>
+          <div class="group-title">617 aa (Large) <span>Remat ws+JAX: 9.74 GiB</span></div>
           <div class="mini-bars">
             <div class="mini-row">
-              <div class="bar-label">Upstream JAX</div>
-              <div class="bar-track"><div class="bar-fill ref" style="width:29.2%">18.7</div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">18.68 GiB</div>
+              <div class="bar-label">bc2-cuda Default</div>
+              <div class="bar-track"><div class="bar-fill native" style="width:34.6%">27.7 GiB</div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">27.71 GiB</div>
             </div>
             <div class="mini-row">
               <div class="bar-label">bc2-cuda Remat</div>
-              <div class="bar-track"><div class="bar-fill kit" style="width:15.2%">9.7</div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">9.74 GiB <span class="fit-ratio kit">&minus;48%</span></div>
+              <div class="bar-track"><div class="bar-fill kit" style="width:14.5%">11.6</div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">11.61 GiB <span class="fit-ratio kit">&minus;58%</span></div>
             </div>
           </div>
         </div>
 
         <div class="group-block">
-          <div class="group-title">768 aa (XL) <span>NVML: 37.0 &rarr; 17.36 GiB (&minus;53%)</span></div>
+          <div class="group-title">768 aa (XL) <span>Remat ws+JAX: 14.70 GiB</span></div>
           <div class="mini-bars">
             <div class="mini-row">
-              <div class="bar-label">Upstream JAX</div>
-              <div class="bar-track"><div class="bar-fill ref" style="width:45.2%">28.9 GiB</div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">28.91 GiB</div>
+              <div class="bar-label">bc2-cuda Default</div>
+              <div class="bar-track"><div class="bar-fill native" style="width:44.8%">35.9 GiB</div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">35.85 GiB</div>
             </div>
             <div class="mini-row">
               <div class="bar-label">bc2-cuda Remat</div>
-              <div class="bar-track"><div class="bar-fill kit" style="width:23.0%">14.7 GiB</div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">14.70 GiB <span class="fit-ratio kit">&minus;49%</span></div>
+              <div class="bar-track"><div class="bar-fill kit" style="width:21.7%">17.4 GiB</div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">17.36 GiB <span class="fit-ratio kit">&minus;52%</span></div>
             </div>
           </div>
         </div>
@@ -1284,14 +1266,14 @@
           <div class="group-title">1,024 aa (XXL) <span>Compile: 9.7 s · 22.40 s/step · finite=True</span></div>
           <div class="mini-bars">
             <div class="mini-row">
-              <div class="bar-label">Upstream JAX</div>
-              <div class="bar-track"><div class="bar-fill oom" style="width:95.0%">OOM (60.8 GiB req)</div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val"><span class="fit-ratio warn">OOM</span></div>
+              <div class="bar-label">bc2-cuda Default</div>
+              <div class="bar-track"><div class="bar-fill native" style="width:88.4%">70.7 GiB (Phase 4)</div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">70.73 GiB</div>
             </div>
             <div class="mini-row">
               <div class="bar-label">bc2-cuda Remat</div>
-              <div class="bar-track"><div class="bar-fill kit" style="width:40.5%">25.95 GiB</div><i class="threshold-line" style="left:62.5%"></i></div>
-              <div class="bar-val">25.95 GiB <span class="fit-ratio kit">Fits 40 GB</span></div>
+              <div class="bar-track"><div class="bar-fill kit" style="width:37.3%">29.86 GiB (ws+JAX 25.95)</div><i class="threshold-line" style="left:50%"></i></div>
+              <div class="bar-val">29.86 GiB <span class="fit-ratio kit">Fits 40 GB</span></div>
             </div>
           </div>
         </div>
@@ -1303,69 +1285,54 @@
         <thead>
           <tr>
             <th>GPU &amp; Workload</th>
-            <th>Upstream BindCraft2</th>
-            <th>TurboCraft2 v1.0.3</th>
-            <th>bc2-cuda Default</th>
-            <th>bc2-cuda Remat</th>
-            <th>Key Comparison</th>
+            <th>Upstream BindCraft2 (Step &amp; Compile)</th>
+            <th>bc2-cuda Default (Step &amp; NVML)</th>
+            <th>bc2-cuda Remat (Step &amp; NVML)</th>
+            <th>Same-GPU Comparison</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td class="strong">A100: 179 aa step</td>
-            <td>0.587 s &middot; 65 s cmp<br>NVML 4.5 (JAX 1.62)</td>
-            <td>0.392 s &middot; 38 s cmp<br>JAX 1.31 GiB</td>
+            <td class="strong">A100-SXM4: 179 aa step</td>
+            <td>0.587 s &middot; 65.0 s cmp</td>
             <td class="strong">0.425 s &middot; 9.6 s cmp<br>NVML 6.53 GiB</td>
-            <td>0.631 s &middot; NVML 2.25<br>(ws+JAX 1.06 GiB)</td>
-            <td><strong>1.38&times;</strong> &middot; 6.8&times; cmp &middot; &minus;50% NVML</td>
+            <td>0.631 s &middot; 9.6 s cmp<br>NVML 2.25 (ws+JAX 1.06 GiB)</td>
+            <td>Default: <strong>1.38&times;</strong> &middot; 6.8&times; cmp</td>
           </tr>
           <tr class="hl">
-            <td class="strong">A100: 457 aa (IL-2R)</td>
-            <td>5.109 s &middot; 70 s cmp<br>NVML 33.5 (JAX 9.76)</td>
-            <td>2.585 s &middot; 32 s cmp<br>JAX 6.03 GiB</td>
-            <td class="strong">2.634 s &middot; 10.3 s cmp<br>NVML 17.44 (&minus;48%)</td>
-            <td>3.604 s &middot; NVML 7.06<br>(ws+JAX 5.41 GiB)</td>
-            <td><strong>1.94&times;</strong> &middot; 6.9&times; cmp &middot; &minus;79% NVML</td>
+            <td class="strong">A100-SXM4: 457 aa (IL-2R)</td>
+            <td>5.109 s &middot; 70.3 s cmp</td>
+            <td class="strong">2.634 s &middot; 10.3 s cmp<br>NVML 17.44 GiB</td>
+            <td>3.604 s &middot; 10.3 s cmp<br>NVML 7.06 (ws+JAX 5.41 GiB)</td>
+            <td>Default: <strong>1.94&times;</strong> &middot; 6.9&times; cmp;<br>Remat: <strong>1.42&times;</strong> (&minus;60% vs Default)</td>
           </tr>
           <tr>
-            <td class="strong">A100: 617 aa step</td>
-            <td>9.023 s &middot; 79 s cmp<br>NVML 36.5 (JAX 18.7)</td>
-            <td>4.837 s &middot; 34 s cmp<br>JAX 10.33 GiB</td>
-            <td class="strong">4.983 s &middot; 10.1 s cmp<br>NVML 27.71 (&minus;24%)</td>
-            <td>6.695 s &middot; NVML 11.61<br>(ws+JAX 9.74 GiB)</td>
-            <td><strong>1.81&times;</strong> &middot; 7.8&times; cmp &middot; &minus;68% NVML</td>
+            <td class="strong">A100-SXM4: 617 aa step</td>
+            <td>9.023 s &middot; 78.8 s cmp</td>
+            <td class="strong">4.983 s &middot; 10.1 s cmp<br>NVML 27.71 GiB</td>
+            <td>6.695 s &middot; 9.9 s cmp<br>NVML 11.61 (ws+JAX 9.74 GiB)</td>
+            <td>Default: <strong>1.81&times;</strong> &middot; 7.8&times; cmp;<br>Remat: <strong>1.35&times;</strong> (&minus;58% vs Default)</td>
           </tr>
           <tr>
-            <td class="strong">A100: 768 aa step</td>
-            <td>13.86 s &middot; 82 s cmp<br>NVML 37.0 (JAX 28.9)</td>
-            <td>JAX 14.71 GiB</td>
+            <td class="strong">A100-SXM4: 768 aa step</td>
+            <td>13.862 s &middot; 82.3 s cmp</td>
             <td class="strong">8.261 s &middot; 9.4 s cmp<br>NVML 35.85 GiB</td>
-            <td>10.98 s &middot; NVML 17.36<br>(ws+JAX 14.70 GiB)</td>
-            <td><strong>1.68&times;</strong> &middot; 8.8&times; cmp &middot; 14.70 vs 14.71</td>
+            <td>10.976 s &middot; 9.5 s cmp<br>NVML 17.36 (ws+JAX 14.70 GiB)</td>
+            <td>Default: <strong>1.68&times;</strong> &middot; 8.8&times; cmp;<br>Remat: <strong>1.26&times;</strong> (&minus;52% vs Default)</td>
           </tr>
           <tr class="hl">
-            <td class="strong">A100: 1,024 aa step</td>
-            <td>OOM (60.8 GiB req)</td>
-            <td>JAX 25.86 GiB</td>
-            <td>21.58 s (Phase 4)</td>
-            <td class="strong">22.40 s &middot; 9.7 s cmp<br>NVML 29.86 (25.95)</td>
-            <td><strong>Fits 40 GB card</strong> (finite=True)</td>
+            <td class="strong">A100-SXM4: 1,024 aa step</td>
+            <td>Not run</td>
+            <td>21.58 s &middot; 31.5 s cmp<br>NVML 70.73 GiB (Phase 4)</td>
+            <td class="strong">22.401 s &middot; 9.7 s cmp<br>NVML 29.86 (ws+JAX 25.95 GiB)</td>
+            <td><strong>Fits 40 GB card</strong> in remat mode (<code>finite=True</code>)</td>
           </tr>
           <tr>
-            <td class="strong">RTX PRO 6000 (96 GB)<br><small>pure CUDA, cuEq=0</small></td>
-            <td>457: 3.34 s &middot; 617: 6.56 s<br>1,024: OOM (ledger)</td>
-            <td>457: 1.39 s &middot; 617: 2.74 s<br>(cu13 + cuEq 0.14)</td>
-            <td class="strong">457: 1.83 s &middot; 617: 3.64 s<br>768: 5.39 s &middot; 1,024: 10.6 s</td>
-            <td>457: 7.06 &middot; 617: 11.48<br>768: 17.1 &middot; 1,024: 29.2 GiB</td>
-            <td><strong>1.80&ndash;1.82&times;</strong> vs up &middot; 4.4&ndash;5.5 s cmp</td>
-          </tr>
-          <tr class="hl">
-            <td class="strong">IL-2R (457 aa, sc=2)<br>Cold T1 (140r+val)</td>
-            <td>RTX6K: 665.5 s (8.1/h)<br>A100: 911.7 s (5.1/h)</td>
-            <td>RTX6K: 245.6 s (19.2/h)<br>A100: 414.3 s (10.3/h)</td>
-            <td class="strong">RTX6K: 310.7 s (2.14&times;)<br>A100: 492.3 s (1.85&times;)</td>
-            <td>MPNN+refold:<br>11.3 s RTX6K / 16.1 s A100</td>
-            <td><strong>2.14&times; / 1.85&times;</strong> cold T1;<br>A100-40GB: 566.0 s (37.8 GiB)</td>
+            <td class="strong">RTX PRO 6000 (96 GB)<br><small>standalone, pure CUDA, cuEq=0</small></td>
+            <td>Not run</td>
+            <td class="strong">179: 0.23 s (6.6 GiB) &middot; 457: 1.83 s (17.3 GiB)<br>617: 3.64 s (27.4) &middot; 768: 5.39 s (35.3) &middot; 1,024: 10.61 s (59.3 GiB)</td>
+            <td>179: 0.32 s (2.4 GiB) &middot; 457: 2.58 s (7.1 GiB)<br>617: 5.08 s (11.5) &middot; 768: 7.51 s (17.1) &middot; 1,024: 14.69 s (29.2 GiB)</td>
+            <td>4.4&ndash;5.6 s cold compile; standalone CRC Blackwell sweep</td>
           </tr>
         </tbody>
       </table>
@@ -1695,8 +1662,8 @@
 
   <!-- 05: ARCHITECTURE & COMPARISON -->
   <article class="campaign" id="comparison">
-    <p class="campaign-index">05 / System Architecture &amp; Ecosystem Comparison</p>
-    <h2>Hybrid JAX + Native C++/CUDA pipeline vs. Vanilla BC2 &amp; TurboCraft2</h2>
+    <p class="campaign-index">05 / System Architecture &amp; Comparison</p>
+    <h2>Hybrid JAX + Native C++/CUDA pipeline vs. Upstream BindCraft2</h2>
     <p class="section-intro">
       <code>bindcraft2-cuda</code> keeps BindCraft2&rsquo;s entire Python/JAX loss, Kabsch alignment, soft-to-hard
       schedule, and Adam optimizer intact while offloading the heavy AlphaFold 2 Evoformer, Structure Module, and
@@ -1746,8 +1713,7 @@
         <thead>
           <tr>
             <th>Capability / Metric</th>
-            <th>Vanilla BindCraft2</th>
-            <th>TurboCraft2 v1.1.1 (Ariax Bio)</th>
+            <th>Upstream BindCraft2</th>
             <th>bindcraft2-cuda (v0.3.0)</th>
           </tr>
         </thead>
@@ -1755,86 +1721,62 @@
           <tr>
             <td class="strong">Execution Backend</td>
             <td>JAX / XLA (cuDNN attention)</td>
-            <td>JAX / XLA + cuEquivariance + Pallas Triton</td>
             <td class="strong">Native C++/CUDA (colabfold-cuda) + XLA FFI + opt. dlopen cuEq</td>
           </tr>
           <tr>
-            <td class="strong">Cold Compile Time (L=457&ndash;768)</td>
-            <td>70&ndash;120 s (XLA Evoformer)</td>
-            <td>32&ndash;47 s (XLA + Triton)</td>
-            <td class="strong">5.3&ndash;11.3 s (6.8&times;&ndash;18.5&times; faster than vanilla)</td>
+            <td class="strong">Cold Compile Time (A100, L=457&ndash;768)</td>
+            <td>70.3&ndash;120.3 s (XLA Evoformer)</td>
+            <td class="strong">5.3&ndash;11.3 s (6.9&times;&ndash;18.5&times; faster than upstream)</td>
           </tr>
           <tr>
             <td class="strong">Residual Chain Precision</td>
             <td>BF16 residual chain</td>
-            <td>BF16 residual chain</td>
             <td class="strong">FP32 residual default (opt-in <code>BC2_BF16_RES=1</code>)</td>
           </tr>
           <tr>
-            <td class="strong">A100 Unchunked Step (457 / 617 aa)</td>
+            <td class="strong">A100-SXM4 Unchunked Step &amp; NVML (Default, 457 / 617 aa)</td>
             <td>5.11 s / 9.02 s</td>
-            <td>2.59 s / 4.84 s</td>
-            <td class="strong">2.63 s / 4.98 s (1.94&times; / 1.81&times; vs vanilla)</td>
+            <td class="strong">2.63 s (17.4 GiB) / 4.98 s (27.7 GiB) &mdash; 1.94&times; / 1.81&times; faster</td>
           </tr>
           <tr>
-            <td class="strong">Unchunked Active VRAM (457 / 768 / 1,024 aa)</td>
-            <td>9.76 / 28.91 / OOM</td>
-            <td>6.03 / 14.71 / 25.86 GiB</td>
-            <td class="strong">5.41 / 14.70 / 25.95 GiB (remat fits 40 GB at 1,024 aa)</td>
+            <td class="strong">A100-SXM4 Unchunked Step &amp; NVML (Remat, 457 / 768 / 1,024 aa)</td>
+            <td>5.11 s / 13.86 s / Not run</td>
+            <td class="strong">3.60 s (7.06 GiB) / 10.98 s (17.36 GiB) / 22.40 s (29.86 GiB, fits 40 GB)</td>
           </tr>
           <tr>
-            <td class="strong">Refolding Engine</td>
-            <td>JAX AF2 (559&ndash;656 ms @ L=194)</td>
-            <td>JAX + cuEq (~270&ndash;350 ms est.)</td>
+            <td class="strong">Refolding Engine (L40S, 4 recycles @ L=194)</td>
+            <td>JAX AF2 (559&ndash;656 ms)</td>
             <td class="strong">Persistent <code>cf-af2</code> FP16 (166.8 ms) / FP8 (131.1 ms)</td>
           </tr>
           <tr>
             <td class="strong">Batched Multi-Trajectory Trunk</td>
             <td>Single trajectory (B=1)</td>
-            <td>Single trajectory (B=1)</td>
             <td class="strong">True batched <code>B=1..8</code> Evoformer (74.1 traj/hr on H200)</td>
-          </tr>
-          <tr>
-            <td class="strong">RTX PRO 6000 140r Campaigns (PD-L1 3t / 4t / IL-2R 2t)</td>
-            <td>~310 / ~330 / 666+ s</td>
-            <td>145.6 / 159.0 / 423.9 s (BF16 res)</td>
-            <td class="strong">127.7 / 145.3 (B=1) &middot; 157.9 (B=4) / 445.5 s (FP32 res)</td>
           </tr>
           <tr>
             <td class="strong">DGX Spark (aarch64 / sm_121)</td>
             <td>Requires JAX/XLA build</td>
-            <td>Depends on x86_64 cuEq/Triton wheels</td>
-            <td class="strong">Native source build + pure CUDA backup + <code>cudaMemAdvise</code></td>
+            <td class="strong">Native source build + pure CUDA kernels + <code>cudaMemAdvise</code></td>
           </tr>
         </tbody>
       </table>
     </div>
     <p class="chart-note" style="margin-top:-.4rem;margin-bottom:1.1rem">
-      <strong>Provenance &amp; attribution note:</strong> A100-SXM4 80 GB <code>179&ndash;1,024 aa</code> comparisons are measured head-to-head
-      on identical hardware; TurboCraft2 v1.0.3 RTX PRO 6000 CUDA 13 + <code>cuEquivariance 0.14</code> numbers reference
-      its published December 2026 benchmark ledger. <code>bc2_cuda/async_stage.py</code> closely mirrors TurboCraft2&rsquo;s
+      <strong>Attribution &amp; licensing note:</strong> All paired comparisons above are measured on identical hardware
+      against upstream <a href="https://github.com/PacesaLab/BindCraft2">PacesaLab/BindCraft2</a>.
+      <code>bc2_cuda/async_stage.py</code> closely mirrors <a href="https://github.com/cytokineking/TurboCraft2">TurboCraft2</a>&rsquo;s
       pipelined gradient-stage pattern (<code>_consume_pending</code>) and is covered under the
       <a href="https://github.com/sanjyotshenoy/bindcraft2-cuda/blob/main/LICENSES/AriaxBio-SAL-1.0.txt">Ariax Bio Source-Available License 1.0</a>
       (see <a href="https://github.com/sanjyotshenoy/bindcraft2-cuda/blob/main/NOTICE">NOTICE</a>).
     </p>
 
-    <div class="two-col">
-      <div class="info-box">
-        <h3>Where <code>bindcraft2-cuda</code> excels</h3>
-        <ul>
-          <li><strong>Multi-trajectory campaign throughput:</strong> <code>B=4..8</code> batched Evoformer + persistent <code>cf-af2</code> refolding + <code>vmap</code> MPNN (<code>2.03&times;&ndash;2.23&times;</code> end-to-end).</li>
-          <li><strong>Rapid length sweeps &amp; short jobs:</strong> <code>5&ndash;11 s</code> cold compile eliminates XLA recompilation tax when scanning binder lengths.</li>
-          <li><strong>Numerical fidelity &amp; portability:</strong> Default FP32 residual chain, whole-step CUDA Graphs under <code>dropout=True</code>, and zero-dependency source builds for DGX Spark (<code>aarch64/sm_121</code>).</li>
-        </ul>
-      </div>
-      <div class="info-box">
-        <h3>Where TurboCraft2 excels</h3>
-        <ul>
-          <li><strong>Pure-Python installation:</strong> Installs from pip wheels without invoking <code>nvcc</code> / CMake when supported x86_64 CUDA 13 + cuEquivariance wheels exist.</li>
-          <li><strong>JAX-native customization:</strong> Modifying internal Evoformer layers directly in Python/JAX is straightforward without editing C++/CUDA kernels.</li>
-          <li><strong>Single-trajectory Blackwell cu13 peak:</strong> Ships pre-tuned JAX + cuEquivariance 0.14 integration out of the box on x86_64 CUDA 13.</li>
-        </ul>
-      </div>
+    <div class="info-box">
+      <h3>Key engineering focus areas of <code>bindcraft2-cuda</code></h3>
+      <ul>
+        <li><strong>Multi-trajectory campaign throughput:</strong> <code>B=4..8</code> batched Evoformer + persistent <code>cf-af2</code> refolding + <code>vmap</code> MPNN.</li>
+        <li><strong>Rapid length sweeps &amp; short jobs:</strong> <code>5&ndash;11 s</code> cold compile eliminates XLA Evoformer recompilation tax when scanning binder lengths.</li>
+        <li><strong>Numerical fidelity &amp; portability:</strong> Default FP32 residual chain, whole-step CUDA Graphs under <code>dropout=True</code>, and zero-dependency source builds for DGX Spark (<code>aarch64/sm_121</code>).</li>
+      </ul>
     </div>
   </article>
 
@@ -2238,9 +2180,9 @@ bc2-cuda selfcheck</code></pre>
 (function(){
   var gpuMetaMap = {
     h200: "sm_90 Hopper · HBM3e · Peak batched B=4..8 throughput (74.1 traj/hr, 2.23×)",
-    a100: "sm_80 Ampere · 40 & 80 GB · Up to 2.12× campaign & 1,024 aa unchunked in 28.5 GiB",
+    a100: "sm_80 Ampere · 40 & 80 GB · 1.94× IL-2R step & 1,024 aa unchunked remat in 29.9 GiB NVML",
     l40s: "sm_89 Ada · 48 GB · 2.03× campaign & 8.71× MPNN+refold (3/3 accepted binders)",
-    rtx6k: "sm_120 Blackwell · 96 GB · 2.14× cold IL-2R T1 & 10.6 s/step at 1,024 aa",
+    rtx6k: "sm_120 Blackwell · 96 GB · Native CUDA 13 TMA MMA & 10.6 s/step at 1,024 aa",
     spark: "sm_121 GB10 (aarch64) · 128 GB Unified · 1.89× campaign, 6.80× MPNN+refold, 2.39× at 457 aa"
   };
 

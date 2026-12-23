@@ -1,4 +1,4 @@
-"""Exact replication of the TurboCraft2 vs. Upstream BindCraft2 baseline graphic:
+"""Paired IL-2R (457 aa) campaign and unchunked VRAM/step scaling harness:
 
 Panel A — End-to-End IL-2R (457 aa) Binder Throughput:
   Uses third_party/BindCraft2/examples/il2_receptor.json (--core benchmark, binder_lengths=[70, 70] -> 457 aa,

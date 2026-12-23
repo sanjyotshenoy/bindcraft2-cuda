@@ -1,4 +1,4 @@
-"""Exact 4-row RTX PRO 6000 head-to-head campaign benchmark harness.
+"""Standalone 4-row RTX PRO 6000 campaign benchmark harness.
 
 Reproduces the 4 paired 140-round campaign rows (empty cf-af2 cache, relaxed filters so zero
 trajectories exit early, identical seeds):
@@ -58,7 +58,7 @@ def _relax_settings(raw: dict, binder_lengths: list[int], num_traj: int, sc: int
     s["desperation"] = False
     s["betasheet_reopt_extra_refine_steps"] = 0
     s["betasheet_reopt_extra_anneal_steps"] = 0
-    # Zero early exits (exact paired methodology matching TurboCraft2 benchmarks).
+    # Zero early exits (relaxed intermediate filters).
     for k in (
         "min_plddt_screen", "min_plddt_refine", "min_plddt_anneal", "min_plddt_harden", "min_plddt_mutate",
         "min_iptm_anneal", "min_iptm_harden", "min_iptm_mutate", "min_iptm_final", "min_plddt_final",

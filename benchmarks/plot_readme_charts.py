@@ -75,7 +75,7 @@ def _badge(ax, x: float, y: float, text: str, color: str, ha: str = "left") -> N
 
 def build_campaign_throughput() -> Path:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 4.7), gridspec_kw={"width_ratios": [1.18, 1.0]})
-    fig.subplots_adjust(left=0.145, right=0.975, top=0.82, bottom=0.15, wspace=0.36)
+    fig.subplots_adjust(left=0.165, right=0.975, top=0.82, bottom=0.15, wspace=0.36)
 
     fig.suptitle(
         "End-to-End 140-Round Binder Design Throughput & Stage Breakdown",
@@ -88,7 +88,7 @@ def build_campaign_throughput() -> Path:
     fig.text(
         0.02,
         0.895,
-        "Paired pdl1_denovo (L=194, 140 rounds + ProteinMPNN + AF2 refold, zero early exits) & IL-2R (457 aa) across 5 NVIDIA GPUs",
+        "Paired pdl1_denovo (L=194, 140 rounds + ProteinMPNN + AF2 refold) vs. upstream BindCraft2 on identical GPUs",
         fontsize=9.1,
         color=C_MUTED,
     )
@@ -96,15 +96,14 @@ def build_campaign_throughput() -> Path:
     # Panel A: Throughput (traj/hr)
     labels = [
         "DGX Spark GB10\n(sm_121, B=1)",
-        "A100 80 GB\n(sm_80, B=1)",
         "L40S 48 GB\n(sm_89, B=1)",
         "H200 NVL 141 GB\n(sm_90, B=1)",
         "H200 NVL 141 GB\n(sm_90, B=4 batched)",
     ]
-    upstream = [6.9, 17.6, 21.0, 33.3, 33.3]
-    bc2 = [13.0, 37.3, 42.6, 65.3, 74.1]
-    speedups = ["1.89x", "2.12x", "2.03x", "1.96x", "2.23x"]
-    colors = [C_BLUE, C_BLUE, C_BLUE, C_BLUE, C_TEAL]
+    upstream = [6.9, 21.0, 33.3, 33.3]
+    bc2 = [13.0, 42.6, 65.3, 74.1]
+    speedups = ["1.89x", "2.03x", "1.96x", "2.23x"]
+    colors = [C_BLUE, C_BLUE, C_BLUE, C_TEAL]
 
     y = np.arange(len(labels))
     h = 0.34
@@ -114,7 +113,7 @@ def build_campaign_throughput() -> Path:
     for i in range(len(labels)):
         ax1.text(upstream[i] + 1.0, y[i] - h / 2, f"{upstream[i]:.1f}", va="center", ha="left", fontsize=8.1, color=C_MUTED)
         ax1.text(bc2[i] + 1.0, y[i] + h / 2, f"{bc2[i]:.1f}", va="center", ha="left", fontsize=8.4, fontweight="bold", color=C_INK)
-        _badge(ax1, bc2[i] + 8.6, y[i] + h / 2, speedups[i], C_TEAL if i == 4 else C_BLUE)
+        _badge(ax1, bc2[i] + 8.6, y[i] + h / 2, speedups[i], C_TEAL if i == 3 else C_BLUE)
 
     ax1.set_yticks(y)
     ax1.set_yticklabels(labels, fontsize=8.6)
@@ -181,7 +180,7 @@ def build_scaling_and_vram() -> Path:
     fig.text(
         0.02,
         0.892,
-        "Measured head-to-head on NVIDIA A100-SXM4 80 GB (model_1_multimer_v3, 1 recycle, subbatch_size=None) — Upstream OOMs at 1,024 aa",
+        "Measured head-to-head on NVIDIA A100-SXM4 80 GB (model_1_multimer_v3, 1 recycle, subbatch_size=None; upstream not run at 1,024 aa)",
         fontsize=9.0,
         color=C_MUTED,
     )
@@ -191,25 +190,22 @@ def build_scaling_and_vram() -> Path:
     w = 0.25
 
     # Panel A: Step Latency (s)
-    up_s = [0.587, 5.109, 9.023, 13.862, 0.0]
+    up_s = [0.587, 5.109, 9.023, 13.862]
     def_s = [0.425, 2.634, 4.983, 8.261, 21.58]
-    rem_s = [0.631, 3.604, 6.695, 10.980, 22.40]
+    rem_s = [0.631, 3.604, 6.695, 10.976, 22.40]
 
-    ax1.bar(x[:4] - w, up_s[:4], width=w, color=C_REF_LT, label="Upstream BindCraft2")
-    # OOM hatched bar at 1,024 aa
-    ax1.bar(x[4] - w, 25.0, width=w, facecolor="#FEE2E2", edgecolor=C_ORANGE, hatch="///", linewidth=1.2)
-    ax1.text(x[4] - w, 12.5, "OOM", ha="center", va="center", fontsize=8.5, fontweight="bold", color=C_ORANGE, rotation=90)
-
+    ax1.bar(x[:4] - w, up_s, width=w, color=C_REF_LT, label="Upstream BindCraft2")
     ax1.bar(x, def_s, width=w, color=C_BLUE, label="bc2-cuda Default")
     ax1.bar(x + w, rem_s, width=w, color=C_TEAL, label="bc2-cuda Remat")
 
-    sp_labels = ["1.38x", "1.94x", "1.81x", "1.68x", "Fits!"]
+    sp_labels = ["1.38x", "1.94x", "1.81x", "1.68x"]
     for i in range(4):
         up_lbl = f"{up_s[i]:.2f}" if up_s[i] < 10 else f"{up_s[i]:.1f}"
         def_lbl = f"{def_s[i]:.2f}"
         ax1.text(x[i] - w - 0.02, up_s[i] + 0.35, up_lbl, ha="center", va="bottom", fontsize=7.2, color=C_MUTED)
         ax1.text(x[i], def_s[i] + 0.35, def_lbl, ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=C_BLUE)
         _badge(ax1, x[i], max(up_s[i], rem_s[i]) + 2.4, sp_labels[i], C_BLUE, ha="center")
+    ax1.text(x[4] - w, 0.8, "n/a", ha="center", va="bottom", fontsize=7.2, color=C_MUTED)
     ax1.text(x[4], def_s[4] + 0.35, "21.6", ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=C_BLUE)
     ax1.text(x[4] + w + 0.02, rem_s[4] + 0.35, "22.4", ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=C_TEAL)
 
@@ -221,33 +217,29 @@ def build_scaling_and_vram() -> Path:
     _style_ax(ax1, "y")
     ax1.legend(loc="upper left", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=8.1)
 
-    # Panel B: Peak Active Memory (GiB)
-    up_mem = [1.62, 9.76, 18.68, 28.91, 60.8]
-    rem_mem = [1.06, 5.41, 9.74, 14.70, 25.95]
+    # Panel B: Peak NVML Memory (GiB) — bc2-cuda Default vs Remat (per configuration)
+    def_nvml = [6.53, 17.44, 27.71, 35.85, 70.73]
     rem_nvml = [2.25, 7.06, 11.61, 17.36, 29.86]
-    w2 = 0.28
+    w2 = 0.34
 
-    ax2.bar(x[:4] - w2, up_mem[:4], width=w2, color=C_REF_LT, label="Upstream JAX Allocator")
-    ax2.bar(x[4] - w2, up_mem[4], width=w2, facecolor="#FEE2E2", edgecolor=C_ORANGE, hatch="///", linewidth=1.2, label="Upstream OOM Crash")
-    ax2.text(x[4] - w2, up_mem[4] + 1.1, "60.8 GiB\nOOM", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=C_ORANGE)
-
-    ax2.bar(x, rem_mem, width=w2, color=C_TEAL, label="bc2-cuda Remat (ws+JAX)")
-    ax2.bar(x + w2, rem_nvml, width=w2, color=C_PURPLE, alpha=0.82, label="bc2-cuda Remat (NVML total)")
+    ax2.bar(x - w2 / 2, def_nvml, width=w2, color=C_BLUE, label="bc2-cuda Default (NVML)")
+    ax2.bar(x + w2 / 2, rem_nvml, width=w2, color=C_TEAL, label="bc2-cuda Remat (NVML)")
 
     for i in range(5):
-        if i < 4:
-            ax2.text(x[i] - w2, up_mem[i] + 0.8, f"{up_mem[i]:.1f}", ha="center", va="bottom", fontsize=7.5, color=C_MUTED)
-        ax2.text(x[i], rem_mem[i] + 0.8, f"{rem_mem[i]:.1f}", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=C_TEAL)
-        ax2.text(x[i] + w2, rem_nvml[i] + 0.8, f"{rem_nvml[i]:.1f}", ha="center", va="bottom", fontsize=7.5, color=C_PURPLE)
+        if 35.0 < def_nvml[i] < 42.0:
+            ax2.text(x[i] - w2 / 2, def_nvml[i] - 3.0, f"{def_nvml[i]:.1f}", ha="center", va="top", fontsize=7.5, fontweight="bold", color="white")
+        else:
+            ax2.text(x[i] - w2 / 2, def_nvml[i] + 0.9, f"{def_nvml[i]:.1f}", ha="center", va="bottom", fontsize=7.5, color=C_BLUE)
+        ax2.text(x[i] + w2 / 2, rem_nvml[i] + 0.9, f"{rem_nvml[i]:.1f}", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=C_TEAL)
 
     ax2.axhline(40.0, color=C_ORANGE, linestyle="--", linewidth=1.35)
-    ax2.text(-0.38, 41.3, "40 GB GPU Envelope (1,024 aa fits at 29.9 GiB NVML)", fontsize=7.9, fontweight="bold", color=C_ORANGE)
+    ax2.text(-0.38, 42.2, "40 GB GPU Envelope (1,024 aa Remat fits at 29.9 GiB NVML)", fontsize=7.9, fontweight="bold", color=C_ORANGE)
 
     ax2.set_xticks(x)
     ax2.set_xticklabels(lengths, fontsize=8.6)
-    ax2.set_ylabel("Peak GPU Memory (GiB, lower is better)", fontsize=9.0, color=C_MUTED)
-    ax2.set_title("B. Unchunked Peak Memory Footprint", fontsize=10.2, fontweight="bold", loc="left", pad=8)
-    ax2.set_ylim(0, 71)
+    ax2.set_ylabel("Peak NVML GPU Memory (GiB, lower is better)", fontsize=9.0, color=C_MUTED)
+    ax2.set_title("B. bc2-cuda Peak NVML Memory (Default vs. Remat)", fontsize=10.2, fontweight="bold", loc="left", pad=8)
+    ax2.set_ylim(0, 78)
     _style_ax(ax2, "y")
     ax2.legend(loc="upper left", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=7.8)
 
@@ -487,19 +479,18 @@ def build_twitter_headliner() -> Path:
         axk.text(0.07, 0.34, title, fontsize=11.0, fontweight="bold", color=C_INK, va="center", ha="left")
         axk.text(0.07, 0.14, sub, fontsize=9.2, color=C_MUTED, va="center", ha="left")
 
-    # Panel A (Left): End-to-End 140-Round Campaign Throughput across 5 GPUs
+    # Panel A (Left): End-to-End 140-Round Campaign Throughput across GPUs
     ax1 = fig.add_axes([0.155, 0.185, 0.365, 0.475])
     labels = [
         "DGX Spark GB10\n(sm_121 · B=1)",
-        "A100 80 GB\n(sm_80 · B=1)",
         "L40S 48 GB\n(sm_89 · B=1)",
         "H200 NVL 141 GB\n(sm_90 · B=1)",
         "H200 NVL 141 GB\n(sm_90 · B=4)",
     ]
-    upstream = [6.9, 17.6, 21.0, 33.3, 33.3]
-    bc2 = [13.0, 37.3, 42.6, 65.3, 74.1]
-    speedups = ["1.89x", "2.12x", "2.03x", "1.96x", "2.23x"]
-    bar_cols = [C_BLUE, C_BLUE, C_BLUE, C_BLUE, C_TEAL]
+    upstream = [6.9, 21.0, 33.3, 33.3]
+    bc2 = [13.0, 42.6, 65.3, 74.1]
+    speedups = ["1.89x", "2.03x", "1.96x", "2.23x"]
+    bar_cols = [C_BLUE, C_BLUE, C_BLUE, C_TEAL]
 
     y = np.arange(len(labels))
     h = 0.35
@@ -518,7 +509,7 @@ def build_twitter_headliner() -> Path:
             fontsize=9.8,
             fontweight="bold",
             color="white",
-            bbox=dict(boxstyle="round,pad=0.28,rounding_size=0.35", facecolor=C_TEAL if i == 4 else C_BLUE, edgecolor="none"),
+            bbox=dict(boxstyle="round,pad=0.28,rounding_size=0.35", facecolor=C_TEAL if i == 3 else C_BLUE, edgecolor="none"),
         )
 
     ax1.set_yticks(y)
@@ -529,68 +520,44 @@ def build_twitter_headliner() -> Path:
     _style_ax(ax1, "x")
     ax1.legend(loc="lower right", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=9.8)
 
-    # Small note under Panel A for IL-2R
+    # Small note under Panel A for same-GPU paired single-step IL-2R results
     fig.text(
         0.032,
         0.092,
-        "IL-2R (457 aa, 140r):  RTX PRO 6000 2.14x (311s vs 666s)  ·  A100 1.85x (492s vs 912s)  ·  DGX Spark step 2.39x (11.5s vs 27.4s)",
+        "IL-2R (457 aa) same-GPU unchunked step:  A100-SXM4 1.94x (2.63s vs 5.11s)  ·  DGX Spark 2.39x (11.5s vs 27.4s)",
         fontsize=9.6,
         fontweight="bold",
         color=C_INK,
     )
 
-    # Panel B (Right): Unchunked Peak Active Memory & Capacity (179 aa -> 1,024 aa)
+    # Panel B (Right): Unchunked Peak NVML Memory & Capacity (bc2-cuda Default vs Remat, 179 aa -> 1,024 aa)
     ax2 = fig.add_axes([0.590, 0.185, 0.378, 0.475])
     sz = ["179 aa\nSmall", "457 aa\nIL-2R", "617 aa\nLarge", "768 aa\nXL", "1,024 aa\nXXL"]
     x2 = np.arange(len(sz))
-    w2 = 0.36
-    up_mem = [1.62, 9.76, 18.68, 28.91, 60.8]
-    rem_mem = [1.06, 5.41, 9.74, 14.70, 25.95]
-    drops = ["-35%", "-45%", "-48%", "-49%", "Fits 40 GB"]
+    w2 = 0.34
+    def_nvml = [6.53, 17.44, 27.71, 35.85, 70.73]
+    rem_nvml = [2.25, 7.06, 11.61, 17.36, 29.86]
 
-    ax2.bar(x2[:4] - w2 / 2, up_mem[:4], width=w2, color=C_REF_LT, label="Upstream BindCraft2 (JAX)")
-    ax2.bar(x2[4] - w2 / 2, up_mem[4], width=w2, facecolor="#FEE2E2", edgecolor=C_ORANGE, hatch="///", linewidth=1.5, label="Upstream OOM Crash")
-    ax2.bar(x2 + w2 / 2, rem_mem, width=w2, color=C_TEAL, label="bc2-cuda Remat (ws+JAX)")
+    ax2.bar(x2 - w2 / 2, def_nvml, width=w2, color=C_BLUE, label="bc2-cuda Default (NVML)")
+    ax2.bar(x2 + w2 / 2, rem_nvml, width=w2, color=C_TEAL, label="bc2-cuda Remat (NVML)")
 
-    for i in range(4):
-        ax2.text(x2[i] - w2 / 2, up_mem[i] + 1.0, f"{up_mem[i]:.1f}", ha="center", va="bottom", fontsize=9.2, color=C_MUTED)
-        ax2.text(x2[i] + w2 / 2, rem_mem[i] + 1.0, f"{rem_mem[i]:.1f}", ha="center", va="bottom", fontsize=9.6, fontweight="bold", color=C_TEAL)
-        ax2.text(
-            x2[i],
-            up_mem[i] + 6.2,
-            drops[i],
-            ha="center",
-            va="center",
-            fontsize=8.8,
-            fontweight="bold",
-            color="white",
-            bbox=dict(boxstyle="round,pad=0.25,rounding_size=0.35", facecolor=C_TEAL, edgecolor="none"),
-        )
-
-    ax2.text(x2[4] - w2 / 2, up_mem[4] + 1.4, "60.8 GiB\nOOM", ha="center", va="bottom", fontsize=9.4, fontweight="bold", color=C_ORANGE)
-    ax2.text(x2[4] + w2 / 2 + 0.03, rem_mem[4] + 1.2, "25.9", ha="center", va="bottom", fontsize=9.8, fontweight="bold", color=C_TEAL)
-    ax2.text(
-        x2[4] + w2 / 2 + 0.06,
-        rem_mem[4] + 8.8,
-        "Fits 40 GB",
-        ha="center",
-        va="center",
-        fontsize=8.6,
-        fontweight="bold",
-        color="white",
-        bbox=dict(boxstyle="round,pad=0.25,rounding_size=0.35", facecolor=C_PURPLE, edgecolor="none"),
-    )
+    for i in range(5):
+        if 35.0 < def_nvml[i] < 42.0:
+            ax2.text(x2[i] - w2 / 2, def_nvml[i] - 2.6, f"{def_nvml[i]:.1f}", ha="center", va="top", fontsize=8.6, fontweight="bold", color="white")
+        else:
+            ax2.text(x2[i] - w2 / 2, def_nvml[i] + 1.0, f"{def_nvml[i]:.1f}", ha="center", va="bottom", fontsize=8.6, color=C_BLUE)
+        ax2.text(x2[i] + w2 / 2, rem_nvml[i] + 1.0, f"{rem_nvml[i]:.1f}", ha="center", va="bottom", fontsize=8.8, fontweight="bold", color=C_TEAL)
 
     ax2.axhline(40.0, color=C_ORANGE, linestyle="--", linewidth=1.6)
-    ax2.text(-0.42, 41.6, "40 GB GPU VRAM Envelope  (1,024 aa NVML peak: 29.9 GiB)", fontsize=9.5, fontweight="bold", color=C_ORANGE)
+    ax2.text(-0.42, 42.2, "40 GB GPU VRAM Envelope  (1,024 aa Remat NVML peak: 29.9 GiB)", fontsize=9.3, fontweight="bold", color=C_ORANGE)
 
     ax2.set_xticks(x2)
     ax2.set_xticklabels(sz, fontsize=10.3, fontweight="bold")
-    ax2.set_ylabel("Peak Active GPU Memory (GiB, lower is better)", fontsize=10.0, color=C_MUTED)
-    ax2.set_title("B. Unchunked Memory & Capacity (A100 80 GB)", fontsize=13.5, fontweight="bold", loc="left", pad=12)
-    ax2.set_ylim(0, 72)
+    ax2.set_ylabel("Peak NVML GPU Memory (GiB, lower is better)", fontsize=10.0, color=C_MUTED)
+    ax2.set_title("B. Unchunked NVML Memory: Default vs. Remat (A100 80 GB)", fontsize=12.8, fontweight="bold", loc="left", pad=12)
+    ax2.set_ylim(0, 80)
     _style_ax(ax2, "y")
-    ax2.legend(loc="upper left", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=9.5)
+    ax2.legend(loc="upper left", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=9.2)
 
     # Footer strip
     foot = fig.add_axes([0.0, 0.0, 1.0, 0.062])
@@ -623,94 +590,12 @@ def build_twitter_headliner() -> Path:
     return out
 
 
-def build_v03_rtx6k_comparison() -> Path:
-    """Two-panel v0.3.0 RTX PRO 6000 Blackwell (96 GB, CUDA 13) 4-row campaign comparison."""
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.1), gridspec_kw={"width_ratios": [1.22, 1.0]})
-    fig.subplots_adjust(left=0.175, right=0.975, top=0.80, bottom=0.16, wspace=0.30)
-
-    fig.suptitle(
-        "v0.3.0 Lossless Optimization Leap on RTX PRO 6000 Blackwell (96 GB · CUDA 13)",
-        fontsize=13.2,
-        fontweight="bold",
-        x=0.02,
-        ha="left",
-        y=0.955,
-    )
-    fig.text(
-        0.02,
-        0.892,
-        "Paired 140-round end-to-end campaigns (empty cache, zero early exits, seed 42, lossless FP32 residuals) — v0.2.0 vs v0.3.0 vs TurboCraft2 v1.1.1",
-        fontsize=9.0,
-        color=C_MUTED,
-    )
-
-    rows = [
-        "IL-2R Fixed\n(457 aa · 2t · sc=2)",
-        "PD-L1 Varlen\n([60,100] · 4t · sc=2)",
-        "PD-L1 Fixed 4t\n(179 aa · sc=2 · B=4)",
-        "PD-L1 Fixed 4t\n(179 aa · sc=2 · B=1)",
-        "PD-L1 Fixed\n(179 aa · 3t · sc=10)",
-    ]
-    v02_wall = [592.7, 382.3, 275.3, 275.3, 213.4]
-    tc2_wall = [423.9, 220.2, 159.0, 159.0, 145.6]
-    v03_wall = [445.5, 238.0, 157.9, 145.3, 127.7]
-    speedups = ["1.33x", "1.61x", "1.74x", "1.90x", "1.67x"]
-
-    y = np.arange(len(rows))
-    h = 0.26
-    ax1.barh(y - h, v02_wall, height=h, color=C_REF_LT, label="bc2-cuda v0.2.0")
-    ax1.barh(y, tc2_wall, height=h, color=C_ORANGE, alpha=0.82, label="TurboCraft2 v1.1.1 (BF16 res)")
-    ax1.barh(y + h, v03_wall, height=h, color=C_TEAL, label="bc2-cuda v0.3.0 (FP32 res)")
-
-    for i in range(len(rows)):
-        ax1.text(v02_wall[i] + 7, y[i] - h, f"{v02_wall[i]:.1f}s", va="center", ha="left", fontsize=7.9, color=C_MUTED)
-        ax1.text(tc2_wall[i] + 7, y[i], f"{tc2_wall[i]:.1f}s", va="center", ha="left", fontsize=7.9, color=C_ORANGE)
-        ax1.text(v03_wall[i] + 7, y[i] + h, f"{v03_wall[i]:.1f}s", va="center", ha="left", fontsize=8.3, fontweight="bold", color=C_INK)
-        _badge(ax1, max(v02_wall[i], tc2_wall[i], v03_wall[i]) + 62, y[i] + h, f"{speedups[i]} vs v0.2", C_TEAL)
-
-    ax1.set_yticks(y)
-    ax1.set_yticklabels(rows, fontsize=8.5, fontweight="bold")
-    ax1.set_xlabel("Total Campaign Wall Time (seconds, lower is better)", fontsize=9.0, color=C_MUTED)
-    ax1.set_title("A. Total Wall Time (Cold Compile + All Trajectories + Refold)", fontsize=10.3, fontweight="bold", loc="left", pad=10)
-    ax1.set_xlim(0, 790)
-    _style_ax(ax1, "x")
-    ax1.legend(loc="upper right", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=8.2)
-
-    # Panel B: Peak NVML VRAM reduction (v0.2.0 -> v0.3.0)
-    v02_vram = [69.89, 36.99, 61.63, 61.63, 28.28]
-    v03_vram = [33.11, 13.68, 17.98, 12.38, 12.38]
-    drops = ["-53%", "-63%", "-71%", "-80%", "-56%"]
-
-    h2 = 0.34
-    ax2.barh(y - h2 / 2, v02_vram, height=h2, color=C_REF_LT, label="bc2-cuda v0.2.0")
-    ax2.barh(y + h2 / 2, v03_vram, height=h2, color=C_BLUE, label="bc2-cuda v0.3.0")
-
-    for i in range(len(rows)):
-        ax2.text(v02_vram[i] + 1.0, y[i] - h2 / 2, f"{v02_vram[i]:.1f}", va="center", ha="left", fontsize=8.0, color=C_MUTED)
-        ax2.text(v03_vram[i] + 1.0, y[i] + h2 / 2, f"{v03_vram[i]:.1f} GiB", va="center", ha="left", fontsize=8.2, fontweight="bold", color=C_INK)
-        _badge(ax2, max(v02_vram[i], v03_vram[i]) + 10.5, y[i] + h2 / 2, drops[i], C_PURPLE)
-
-    ax2.set_yticks(y)
-    ax2.set_yticklabels([""] * len(rows))
-    ax2.set_xlabel("Peak NVML GPU Memory (GiB, lower is better)", fontsize=9.0, color=C_MUTED)
-    ax2.set_title("B. Peak Campaign VRAM Reduction (v0.2.0 -> v0.3.0)", fontsize=10.3, fontweight="bold", loc="left", pad=10)
-    ax2.set_xlim(0, 96)
-    _style_ax(ax2, "x")
-    ax2.legend(loc="upper right", frameon=True, facecolor=C_BG, edgecolor=C_GRID, fontsize=8.2)
-
-    out = OUT_DIR / "v03_rtx6k_comparison.png"
-    fig.savefig(out, dpi=200)
-    plt.close(fig)
-    return out
-
-
 def main() -> None:
     paths = [
         build_campaign_throughput(),
         build_scaling_and_vram(),
         build_batching_and_keepbytes(),
         build_refold_and_compile(),
-        build_v03_rtx6k_comparison(),
         build_twitter_headliner(),
     ]
     for p in paths:

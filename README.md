@@ -27,7 +27,7 @@ flowchart LR
 - **Zero-Copy Native Differentiable Design Trunk (`BC2DesignModel`):** Replaces JAX/XLA's AlphaFold 2 forward + frozen-weight backward pass inside `@jax.custom_vjp` with native C++/CUDA kernels on JAX's stream (`0.000 MB` D2H transfer), using a 3-stage model/dropout-independent XLA decomposition (`feat_fwd`, native FFI trunk, `loss_vjp` + `feat_bwd`) and `CompiledModelCache(64)` to cut cold compile time **10–18×** while keeping BindCraft2's custom losses, optimizers, and schedules untouched.
 - **Whole-Step CUDA Graph Capture (including `dropout=True`) & Graph Persistence:** Captures the entire forward and backward design step into per-`(model_id, shape, flags, cueq_mode)` `cudaGraphExec_t` pairs using fixed-address staging buffers and device-side dynamic `dropSeedPtr` (eliminating ~20,000 per-step kernel launches; FP32 deterministic parity `cos = 1.00000000`, `|Δloss| = 0.00e+00`), while `BC2_RELEASE_DESIGN_ON_VAL=auto` preserves captured graphs across trajectories whenever GPU free memory is comfortable (`>= 6 GiB`).
 - **Lossless Fused Pure-CUDA Kernels & Native CUDA 13 Blackwell TMA:** Pre-packs frozen Evoformer BF16 weights via a single-slab 16B-aligned upload (`BC2_CACHE_BF16_WEIGHTS=1`), fuses residual-add + LayerNorm + pair-bias projection + counter-hash dropout (`resAddLnFwdPairBias128K`, `resSwapAddLnFwdRegK`, `dropoutBf8K`), fuses `triCenter` LayerNorm (`triCenterLnFwdBf128K`/`Bwd`), fuses `cuBLASLt` bias+residual epilogues (`ltLinearTry`), uses frozen-only `sh=0` backward kernels (`lnBwdRegK<false>`, `gateBwdLdDiBf8K<false>`, `outGateBwdLdBf8K<false>`, `mergeGateBwdLdBfK<false>`) and 32×-fewer-FLOP factored OPM (`BC2_FACTORED_OPM=1`), and unlocks native Blackwell `sm_120` TMA `nvjet_sm120` Tensor Core GEMMs on CUDA 13 (`+9.6%` over CUDA 12 at `IL-2R`) with driver-version-safe VMM entry-point lookup (`cudaGetDriverEntryPointByVersion` + `dlsym` fallback).
-- **Submodule Remat, Strided Checkpointing & Pareto `keepBytes`:** Cuts unchunked peak VRAM **57–60%** (`L = 1,024` fits unchunked in **28.5 GiB**; `IL-2R 457 aa` completes end-to-end on a 40 GB A100), while `v0.3.0`'s lean default `keep` cap (`4 GiB` for `L <= 320`, `7 GiB` on `>=64 GiB` GPUs for `L > 320`) slashes end-to-end campaign peak VRAM by **53–80%** (`12.4 GiB` on PD-L1, `33.1 GiB` on IL-2R) with opt-in `BC2_MAX_KEEP=1` / `BC2_KEEP_CAP_GIB=<N>` for full retention.
+- **Submodule Remat, Strided Checkpointing & Pareto `keepBytes`:** Cuts unchunked peak VRAM **57–60%** (`L = 1,024` fits unchunked in **28.5 GiB**; `IL-2R 457 aa` completes end-to-end on a 40 GB A100), while `v0.3.0`'s lean default `keep` cap (`4 GiB` for `L <= 320`, `7 GiB` on `>=64 GiB` GPUs for `L > 320`) keeps end-to-end campaign peak NVML VRAM at **`12.4 GiB`** on PD-L1 (`B=1`), **`18.0 GiB`** on PD-L1 (`B=4`), and **`33.1 GiB`** on IL-2R with opt-in `BC2_MAX_KEEP=1` / `BC2_KEEP_CAP_GIB=<N>` for full retention.
 - **True Batched `B`-Trajectory Evoformer (`BC2BatchedDesignModel` / `run_batched_campaign`):** Amortizes frozen AlphaFold 2 weight reads, static target geometry, and `jax.vmap` optimizer updates across `B = 2..8` concurrent trajectories sharing one GPU.
 - **Resident `cf-af2` FP16 Refolding + Async Weight Export + `vmap` ProteinMPNN:** Exports `cf-af2` weights asynchronously in the background during trajectory 1 (zero blocking init stall), fuses Kabsch template alignment into bucketed JIT post-processing, accelerates sequence redesign **18–22×** (bit-identical sequences), and refolds multimer/monomer complexes in **0.66–0.84 s/traj** (`sc=2`) / **4.15 s/traj** (`sc=10`) at `0.017–0.108 Å` Cα RMSD parity.
 
@@ -35,44 +35,40 @@ flowchart LR
 
 ## Verified Benchmarks
 
-### `v0.3.0` RTX PRO 6000 Blackwell (96 GB, CUDA 13) 4-Row Campaign Benchmark
+### `v0.3.0` RTX PRO 6000 Blackwell (96 GB, CUDA 13) Standalone Campaign Measurements
 
-Paired 140-round end-to-end campaigns (empty cache, relaxed filters so zero trajectories exit early, identical seeds, **lossless FP32 Evoformer residuals** vs `bc2-cuda v0.2.0` and TurboCraft2 v1.1.1 BF16-residual reference on identical hardware):
+Measured standalone on Pitt CRC (`NVIDIA RTX PRO 6000 Blackwell Server Edition`, 96 GB, native CUDA 13.5 `_core`, empty `cf-af2` cache, relaxed filters so zero trajectories exit early, `seed=42`, default FP32 Evoformer residuals):
 
-![v0.3.0 Lossless Optimization Leap on RTX PRO 6000 Blackwell](docs/assets/v03_rtx6k_comparison.png)
-
-| Campaign (RTX PRO 6000 96 GB, CUDA 13) | `bc2-cuda v0.2.0` | TurboCraft2 v1.1.1 (BF16 res) | **`bc2-cuda v0.3.0` (FP32 res)** | `v0.3.0` vs `v0.2.0` |
-|---|---:|---:|---:|---|
-| **PD-L1 Fixed** (`179 aa`, 3t, `sc=10`) | 213.4 s (`T1 114.2 s`, `98.6 /hr`, `28.3 GiB`) | 145.6 s (`T1 72.0 s`, `111.9 /hr`, `4.5 GiB`) | **127.7 s** (`T1 66.7 s`, **`118.1 /hr`**, `12.4 GiB`) | **1.67× faster wall · −56% VRAM** (`1.14×` vs TC2) |
-| **PD-L1 Varlen** (`[60,100]`, 4t, `sc=2`) | 382.3 s (`T1 116.8 s`, `50.4 /hr`, `37.0 GiB`) | 220.2 s (`T1 76.8 s`, `85.2 /hr`, `4.8 GiB`) | **238.0 s** (**`T1 71.7 s`**, `65.0 /hr`, `13.7 GiB`) | **1.61× faster wall · −63% VRAM** (`−5.1 s` faster T1) |
-| **IL-2R Fixed** (`457 aa`, 2t, `sc=2`) | 592.7 s (`T1 322.9 s`, `14.8 /hr`, `69.9 GiB`) | 423.9 s (`T1 226.2 s`, `19.2 /hr`, `9.6 GiB`) | **445.5 s** (`T1 242.7 s`, `17.8 /hr`, `33.1 GiB`) | **1.33× faster wall · −53% VRAM** (`2.66 s` warm refold) |
-| **PD-L1 Fixed 4t** (`sc=2`, `B=1`) | 275.3 s (`B=4`, `52.3 /hr`, `61.6 GiB`) | 159.0 s (`90.6 /hr` tot / `133.9 /hr` warm, `4.5 GiB`) | **145.3 s** (**`99.1 /hr` tot** / `132.7 /hr` warm, `12.4 GiB`) | **1.90× faster wall · −80% VRAM** (`1.09×` vs TC2) |
-| **PD-L1 Fixed 4t** (`sc=2`, `B=4` batched) | 275.3 s (`52.3 /hr`, `61.6 GiB`) | 159.0 s (`B=1`, `90.6 /hr`, `4.5 GiB`) | **157.9 s** (**`91.2 /hr` tot**, `18.0 GiB`) | **1.74× faster wall · −71% VRAM** (`1.01×` vs TC2) |
+| Campaign (RTX PRO 6000 96 GB, CUDA 13) | Total Wall | Cold T1 | Warm Rate | Total Rate | Peak NVML VRAM |
+|---|---:|---:|---:|---:|---:|
+| **PD-L1 Fixed** (`179 aa`, 3t, `sc=10`, `B=1`) | **127.7 s** | 66.7 s | **118.1 /hr** | 84.6 /hr | 12.4 GiB |
+| **PD-L1 Varlen** (`[60,100]`, 4t, `sc=2`, `B=1`) | **238.0 s** | 71.7 s | 65.0 /hr | 60.5 /hr | 13.7 GiB |
+| **IL-2R Fixed** (`457 aa`, 2t, `sc=2`, `B=1`) | **445.5 s** | 242.7 s | 17.8 /hr | 16.2 /hr | 33.1 GiB |
+| **PD-L1 Fixed** (`179 aa`, 4t, `sc=2`, `B=1`) | **145.3 s** | 63.8 s | **132.7 /hr** | **99.1 /hr** | 12.4 GiB |
+| **PD-L1 Fixed** (`179 aa`, 4t, `sc=2`, `B=4` batched) | **157.9 s** | — | — | 91.2 /hr | 18.0 GiB |
 
 *(Reproducible via `python benchmarks/bench_rtx6k_4row.py --seed 42`.)*
 
-### End-to-End 140-Round Campaign Speedups vs. Upstream BindCraft2 (Paired Seed & Target)
+### End-to-End 140-Round Campaign Speedups vs. Upstream BindCraft2 (Same-Host Paired Runs)
 
-| Benchmark / GPU | Upstream BindCraft2 | `bc2-cuda` | Speedup | Peak VRAM | Accepted Quality |
+| Benchmark / GPU | Upstream BindCraft2 | `bc2-cuda` | Speedup | Peak VRAM | Notes |
 |---|---:|---:|---:|---:|---|
-| `pdl1_denovo` (`L=194`, 140r) — **L40S 48 GB** | 343.1 s (`21.0 traj/hr`) | **169.0 s** (`42.6 traj/hr`) | **2.03×** (`8.71×` MPNN+refold) | 9.50 GiB | 3/3 accepted (`i_pTM 0.81–0.82`, `RMSD 0.36–0.55 Å`) |
-| `pdl1_denovo` (`L=194`, 140r) — **A100 80 GB** | 409.5 s (`17.6 traj/hr`) | **193.1 s** (`37.3 traj/hr`) | **2.12×** | 7.33 GiB | Exact parity |
-| `pdl1_denovo` (`L=194`, 140r) — **H200 NVL 141 GB** (`B=1`) | 216.4 s (`33.3 traj/hr`) | **110.3 s** (`65.3 traj/hr`) | **1.96×** | 14.0 GiB | Exact parity |
-| `pdl1_denovo` (`L=194`, 140r) — **H200 NVL 141 GB** (`B=4`) | 216.4 s (`33.3 traj/hr`) | **97.2 s/traj** (`74.1 traj/hr`) | **2.23×** (`+15.4%` vs `B=1`) | 19.9 GiB | `i_pTM 0.815`, `pLDDT 0.936`, `RMSD 0.331 Å` |
-| `il2_receptor` (`L=457`, 140r, `sc=2`) — **A100-SXM4 80 GB** | 911.7 s | **492.3 s** (`16.1 s` MPNN+refold) | **1.85×** | 33.5 → 17.4 GiB | Zero early exits |
-| `il2_receptor` (`L=457`, 140r, `sc=2`) — **RTX PRO 6000 96 GB** | 665.5 s | **310.7 s** (`11.3 s` MPNN+refold) | **2.14×** | 17.5 GiB | Zero early exits |
+| `pdl1_denovo` (`L=194`, 140r, `N=1`) — **DGX Spark GB10** | 520.4 s (`6.9 traj/hr`) | **275.9 s** (`13.0 traj/hr`) | **1.89×** (`6.80×` MPNN+refold) | unified (N/A) | Relaxed filters (zero early exits; `seed=7`: `1.88×`) |
+| `pdl1_denovo` (`L=194`, 140r, `N=2`) — **L40S 48 GB** | 343.1 s (`21.0 traj/hr`) | **169.0 s** (`42.6 traj/hr`) | **2.03×** (`8.71×` MPNN+refold) | 9.50 GiB | Default filters (1/2 traj reached refold; 3/3 accepted, `i_pTM 0.81–0.82`) |
+| `pdl1_denovo` (`L=194`, 140r, `N=2`) — **H200 NVL 141 GB** (`B=1`) | 216.4 s (`33.3 traj/hr`) | **110.3 s** (`65.3 traj/hr`) | **1.96×** (`6.85×` MPNN+refold) | 14.06 GiB | Default filters (1/2 traj reached refold; 3/3 accepted) |
+| `pdl1_denovo` (`L=194`, 140r, `N=4`) — **H200 NVL 141 GB** (`B=4`) | 216.4 s (`33.3 traj/hr`) | **194.2 s** (`74.1 traj/hr`) | **2.23×** (`+15.4%` vs `B=1`) | 19.92 GiB | Default filters (`i_pTM 0.815`, `pLDDT 0.936`, `RMSD 0.331 Å`) |
 
-### Unchunked Single-Step Latency & VRAM Scaling (A100-SXM4 80 GB)
+### Unchunked Single-Step Latency & VRAM Scaling (A100-SXM4 80 GB, Same-GPU Paired)
 
 ![Unchunked Single-Step Latency & Peak Memory Scaling (179 aa to 1,024 aa)](docs/assets/scaling_and_vram.png)
 
-| Complex Length (`L`) | Upstream Step | `bc2-cuda` Default Step | Speedup | Compile Speedup | Upstream NVML VRAM | `bc2-cuda` Remat NVML VRAM |
-|---:|---:|---:|---:|---:|---:|---:|
-| `179 aa` (Small) | 0.587 s | **0.425 s** | **1.38×** | 6.8× | 4.5 GiB | **2.3 GiB** (`-50%`) |
-| `457 aa` (IL-2R) | 5.109 s | **2.634 s** | **1.94×** | 6.9× | 33.5 GiB | **7.1 GiB** (`-79%`) |
-| `617 aa` (Large) | 9.023 s | **4.983 s** | **1.81×** | 7.8× | 36.5 GiB | **11.6 GiB** (`-68%`) |
-| `768 aa` (XL) | 13.862 s | **8.261 s** | **1.68×** | 8.8× | 37.0 GiB | **17.4 GiB** (`-53%`) |
-| `1,024 aa` (XXL) | OOM / >80 GiB | **22.40 s** (remat) | Fits unchunked | **9.66 s** compile | OOM | **29.9 GiB** (fits on 40 GB GPU) |
+| Complex Length (`L`) | Upstream Step | `bc2-cuda` Default Step / NVML | Default Speedup | Compile Speedup | `bc2-cuda` Remat Step / NVML |
+|---:|---:|---:|---:|---:|---:|
+| `179 aa` (Small) | 0.587 s | **0.425 s** / 6.53 GiB | **1.38×** | 6.8× | 0.631 s / **2.25 GiB** |
+| `457 aa` (IL-2R) | 5.109 s | **2.634 s** / 17.44 GiB | **1.94×** | 6.9× | 3.604 s / **7.06 GiB** |
+| `617 aa` (Large) | 9.023 s | **4.983 s** / 27.71 GiB | **1.81×** | 7.8× | 6.695 s / **11.61 GiB** |
+| `768 aa` (XL) | 13.862 s | **8.261 s** / 35.85 GiB | **1.68×** | 8.8× | 10.976 s / **17.36 GiB** |
+| `1,024 aa` (XXL) | Not run | 21.58 s / 70.73 GiB *(Phase 4)* | — | **9.66 s** remat cmp | 22.401 s / **29.86 GiB** *(fits 40 GB)* |
 
 ### True Batched `B=1..8` Scaling, Dynamic `keepBytes`, Validation & Compile Speedups
 
@@ -80,7 +76,7 @@ Paired 140-round end-to-end campaigns (empty cache, relaxed filters so zero traj
 
 ![Validation Pipeline Speedup (cf-af2 + vmap MPNN) & Cold Compilation Elimination](docs/assets/refold_and_compile.png)
 
-*(All five figures above are reproducible from `python benchmarks/plot_readme_charts.py`.)*
+*(All four figures above are reproducible from `python benchmarks/plot_readme_charts.py`.)*
 
 ### NVIDIA DGX Spark (GB10 `sm_121`, 128 GB Unified Memory)
 
